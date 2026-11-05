@@ -1,5 +1,5 @@
 import { join, resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { displayWidth, stripAnsi } from '../src/ansi.js';
 import {
   createLogger,
@@ -15,22 +15,30 @@ const WIDTH = 120;
 
 function collector(level: LogLevel = 'debug', opts: Partial<LoggerOptions> = {}) {
   const writes: string[] = [];
+  const events: string[] = [];
   const logger = createLogger({
     level,
-    write: (line) => void writes.push(line),
+    write: (line) => void events.push(line),
+    writeObservation: (line) => void writes.push(line),
     now: () => new Date('2026-09-26T08:12:41.010Z'),
     columns: WIDTH,
     ...opts,
   });
 
+  const trim = (lines: string[]): string[] => lines.map((line) => line.replace(/\n$/, ''));
+
   return {
     logger,
     writes,
+    events,
     get lines(): string[] {
-      return writes.map((line) => line.replace(/\n$/, ''));
+      return trim(writes);
     },
     get plain(): string[] {
       return this.lines.map((line) => stripAnsi(line));
+    },
+    get eventLines(): string[] {
+      return trim(events);
     },
   };
 }
@@ -361,6 +369,7 @@ describe('工具 transcript', () => {
     sink.logger.event('listening', { port: 1 });
 
     expect(sink.lines).toEqual([]);
+    expect(sink.eventLines).toEqual([]);
   });
 });
 
@@ -403,26 +412,91 @@ describe('事件行', () => {
     const sink = collector('info');
     sink.logger.event('listening', { host: '127.0.0.1', port: 8787 });
 
-    expect(sink.lines).toEqual(['2026-09-26T08:12:41.010Z event listening host="127.0.0.1" port=8787']);
+    expect(sink.eventLines).toEqual(['2026-09-26T08:12:41.010Z event listening host="127.0.0.1" port=8787']);
   });
 
   it('debug 级事件只在 debug 输出，且视觉层级弱于工具 transcript', () => {
     const debug = collector('debug');
     debug.logger.event('mcp-request', { method: 'POST', rpc: 'tools/call', status: 200, ms: 12 }, 'debug');
 
-    expect(debug.lines[0]).toContain('· mcp-request');
-    expect(debug.lines[0]).not.toContain('event mcp-request');
-    expect(debug.lines[0]).toContain('status=200');
+    expect(debug.eventLines[0]).toContain('· mcp-request');
+    expect(debug.eventLines[0]).not.toContain('event mcp-request');
+    expect(debug.eventLines[0]).toContain('status=200');
 
     const info = collector('info');
     info.logger.event('mcp-request', { method: 'POST' }, 'debug');
-    expect(info.lines).toEqual([]);
+    expect(info.eventLines).toEqual([]);
   });
 
   it('event 字段里的长值截断，敏感正文由调用方先转成摘要', () => {
     const sink = collector('info');
     sink.logger.event('download-mint', { file: 'x'.repeat(500) });
 
-    expect(sink.lines[0]).toContain(`"${'x'.repeat(400)}…"`);
+    expect(sink.eventLines[0]).toContain(`"${'x'.repeat(400)}…"`);
+  });
+});
+
+describe('日志通道分离', () => {
+  it('观测卡片写 stdout 并着色，普通日志写 stderr 且始终纯文本', () => {
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const stdoutSpy = vi.spyOn(process.stdout, 'write').mockImplementation(((chunk: string) => {
+      stdout.push(chunk);
+      return true;
+    }) as typeof process.stdout.write);
+    const stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation(((chunk: string) => {
+      stderr.push(chunk);
+      return true;
+    }) as typeof process.stderr.write);
+
+    try {
+      const logger = createLogger({
+        now: () => new Date('2026-09-26T08:12:41.010Z'),
+        columns: WIDTH,
+        colors: true,
+      });
+      logger.tool(shellCard());
+      logger.event('listening', { port: 29090 });
+      logger.event('mcp-request', { status: 200 }, 'debug');
+    } finally {
+      stdoutSpy.mockRestore();
+      stderrSpy.mockRestore();
+    }
+
+    expect(stripAnsi(stdout.join(''))).toContain('• Ran  pnpm test');
+    expect(stdout.join('')).toContain('\u001b[');
+    expect(stdout.join('')).not.toContain('event listening');
+
+    expect(stderr.join('')).toContain('event listening port=29090');
+    expect(stderr.join('')).toContain('· mcp-request');
+    expect(stderr.join('')).not.toContain('\u001b[');
+    expect(stripAnsi(stderr.join(''))).not.toContain('• Ran');
+  });
+
+  it('两个通道的级别互不影响', () => {
+    const quietCards = collector('debug', { observationLevel: 'off' });
+    quietCards.logger.tool(shellCard());
+    quietCards.logger.event('listening', { port: 1 });
+
+    expect(quietCards.lines).toEqual([]);
+    expect(quietCards.eventLines).toEqual(['2026-09-26T08:12:41.010Z event listening port=1']);
+
+    const quietEvents = collector('off', { observationLevel: 'debug' });
+    quietEvents.logger.tool(shellCard());
+    quietEvents.logger.event('listening', { port: 1 });
+
+    expect(quietEvents.eventLines).toEqual([]);
+    expect(quietEvents.plain).toContain('• Ran  pnpm test');
+  });
+
+  it('record 回调只收到可留存的阶段，不记录 call', () => {
+    const recorded: ToolLogEntry[] = [];
+    const sink = collector('debug', { record: (entry) => void recorded.push(entry) });
+
+    sink.logger.tool({ id: 1, tool: 'shell', phase: 'call', target: 'pwd' });
+    sink.logger.tool(shellCard({ id: 1 }));
+    sink.logger.tool(shellCard({ id: 2, phase: 'fail', error: 'boom' }));
+
+    expect(recorded.map((entry) => entry.phase)).toEqual(['done', 'fail']);
   });
 });

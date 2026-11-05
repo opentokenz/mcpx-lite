@@ -47,6 +47,32 @@ pnpm start -- --stop
 
 可以用 `--no-approval` 或 `MCPX_LITE_APPROVALS=off` 关闭全部审批。此时危险操作会直接执行；关闭审批不会增加隔离或回滚能力。将服务监听到非本机地址时也没有鉴权，请只在可信网络中使用。
 
+## 日志
+
+普通日志与观测日志走不同通道，级别可分别设置：
+
+| 通道 | 内容 | 输出 | 着色 |
+| --- | --- | --- | --- |
+| 普通日志 | 启动、HTTP 请求、工具错误等事件行 | stderr | 纯文本 |
+| 观测日志 | 工具调用卡片：目标、结果、耗时、审批 | stdout | 仅在 TTY 着色 |
+
+```bash
+pnpm start 2>/dev/null   # 只看观测卡片
+pnpm start >/dev/null    # 只看普通日志
+```
+
+`--daemon` 运行时，普通日志写入 `~/.mcpx-lite/daemon.log`，观测卡片写入 `~/.mcpx-lite/observation.log`（重定向后不带 ANSI），结构化记录写入 `~/.mcpx-lite/observation.jsonl`。
+
+后台运行期间按 workspace 观察观测日志：
+
+```bash
+pnpm start -- logs                          # 全部观测卡片
+pnpm start -- logs -w proj                  # 路径包含 proj 的 workspace
+pnpm start -- logs -w ~/proj/a -f           # 只看该目录，持续追踪
+```
+
+安装后可直接使用 `mcpx-lite logs`。`-w` 也可写作 `--workspace`，默认按**子串模糊匹配**（大小写敏感）：输入部分路径即可，路径存在时同时按 realpath 匹配，因此 symlink 和尾斜杠也能对上；`-f` 也可写作 `--follow`。
+
 ## 配置
 
 | 环境变量 | 默认值 | 用途 |
@@ -55,7 +81,8 @@ pnpm start -- --stop
 | `MCPX_LITE_PORT` | `29090` | 监听端口；CLI 的 `--port` 优先 |
 | `MCPX_LITE_HOME` | `~/.mcpx-lite` | Session 与后台运行数据目录 |
 | `MCPX_LITE_GLOBAL_SKILLS` | `~/.agents/skills` | 全局 Skill 目录 |
-| `MCPX_LITE_LOG` | `debug` | 日志级别：`debug`、`info` 或 `off` |
+| `MCPX_LITE_LOG` | `debug` | 普通日志级别：`debug`、`info` 或 `off` |
+| `MCPX_LITE_OBS` | `debug` | 观测日志级别：`debug`、`info` 或 `off` |
 | `MCPX_LITE_APPROVALS` | `on` | 设为 `off` 关闭审批 |
 
 下游 MCP 服务可配置在 `~/.agents/mcp.json`，或项目 workspace 下的 `.mcp.json`。同名项目配置覆盖全局配置；项目配置首次连接前需要审批。示例：

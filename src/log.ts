@@ -28,16 +28,26 @@ export interface ToolLogEntry {
 
 export interface Logger {
   readonly level: LogLevel;
+  /** 观测日志级别；与普通日志独立开关 */
+  readonly observationLevel: LogLevel;
   tool(entry: ToolLogEntry): void;
   /** `level` 默认 info；debug 级事件在 info 级别下不输出（例如原始 HTTP 请求） */
   event(name: string, fields?: Record<string, unknown>, level?: LogLevel): void;
 }
 
 export interface LoggerOptions {
+  /** 普通日志级别（事件行，默认写 stderr）；默认 debug */
   level?: LogLevel;
+  /** 观测日志级别（工具卡片，默认写 stdout）；默认与 level 相同 */
+  observationLevel?: LogLevel;
+  /** 普通日志 sink；默认 stderr */
   write?: (line: string) => void;
+  /** 观测日志 sink；默认 stdout */
+  writeObservation?: (line: string) => void;
+  /** 可留存阶段（done / fail / required / approved / declined）的结构化记录回调 */
+  record?: (entry: ToolLogEntry) => void;
   now?: () => Date;
-  /** 强制开关 ANSI 颜色；默认按 TTY + NO_COLOR 判断 */
+  /** 观测卡片强制开关 ANSI；默认按 stdout 的 TTY + NO_COLOR 判断 */
   colors?: boolean;
   /** 卡片宽度；默认取终端 columns 并夹在 [MIN_WIDTH, MAX_WIDTH] */
   columns?: number;
@@ -117,7 +127,8 @@ export function resolveColorMode(env: NodeJS.ProcessEnv, isTty: boolean): boolea
 }
 
 function defaultColumns(): number {
-  const columns = process.stderr.columns ?? process.stdout.columns;
+  // 观测卡片默认写 stdout，宽度优先跟随 stdout
+  const columns = process.stdout.columns ?? process.stderr.columns;
   return typeof columns === 'number' && Number.isFinite(columns) ? clamp(columns) : DEFAULT_WIDTH;
 }
 
@@ -183,12 +194,19 @@ function displayTarget(entry: ToolLogEntry, target: string): string {
   return rel;
 }
 
-function titleLine(entry: ToolLogEntry, columns: number, colors: boolean): string {
+function titleLine(entry: ToolLogEntry, columns: number, colors: boolean, showWorkspace = false): string {
   const target = targetText(entry);
   const bullet = paint('•', { dim: true }, colors);
   const verb = paint(toolVerb(entry.tool), { color: TOOL_COLORS[entry.tool] ?? '37', bold: true }, colors);
   const command = target ? `  ${paint(target, { color: '36' }, colors)}` : '';
-  return truncateToWidth(`${bullet} ${verb}${command}`, columns);
+  const title = truncateToWidth(`${bullet} ${verb}${command}`, columns);
+  if (!showWorkspace || !entry.workspace) return title;
+
+  // 多个 workspace 共享一份观测日志时，标题右侧标出归属；放不下就另起一行
+  const suffix = paint(entry.workspace, { dim: true }, colors);
+  const inline = `${title}  ${suffix}`;
+  if (displayWidth(inline) <= columns) return inline;
+  return `${title}\n  ${truncateToWidth(suffix, Math.max(8, columns - 2))}`;
 }
 
 function segmentLines(segments: string[], columns: number, colors: boolean): string[] {
@@ -304,12 +322,13 @@ function renderBlock(
   columns: number,
   colors: boolean,
   includeHeader: boolean,
+  showWorkspace = false,
 ): string[] {
   const lines: string[] = [];
   if (includeHeader) {
     lines.push(
       ...auditLines(entry, columns, colors),
-      titleLine(entry, columns, colors),
+      ...titleLine(entry, columns, colors, showWorkspace).split('\n'),
       ...detailLines(entry, columns, colors),
     );
   }
@@ -318,78 +337,93 @@ function renderBlock(
   return lines;
 }
 
+export interface RenderToolOptions {
+  columns?: number;
+  colors?: boolean;
+  /** 在标题行标出 workspace 归属，用于多 workspace 的观测日志 */
+  showWorkspace?: boolean;
+}
+
+/** 把一条观测记录渲染成终端卡片；`logs` 命令复用它。 */
+export function renderToolEntry(entry: ToolLogEntry, opts: RenderToolOptions = {}): string[] {
+  const columns = opts.columns !== undefined ? clamp(opts.columns) : defaultColumns();
+  const colors = opts.colors ?? false;
+  const showWorkspace = opts.showWorkspace ?? false;
+
+  if (entry.phase === 'approved' || entry.phase === 'declined') {
+    return [progressLine(entry, colors, columns)];
+  }
+  if (entry.phase === 'call') return titleLine(entry, columns, colors, showWorkspace).split('\n');
+  return renderBlock(entry, entry.phase, columns, colors, true, showWorkspace);
+}
+
 export function createLogger(opts: LoggerOptions = {}): Logger {
   const level = opts.level ?? 'debug';
-  const sink = opts.write ?? ((line: string) => void process.stderr.write(line));
+  const observationLevel = opts.observationLevel ?? level;
+  const eventSink = opts.write ?? ((line: string) => void process.stderr.write(line));
+  const observationSink = opts.writeObservation ?? ((line: string) => void process.stdout.write(line));
   const now = opts.now ?? (() => new Date());
-  // 自定义 sink（测试 / 重定向）默认不加 ANSI，便于 snapshot 与 diff
+  // 自定义观测 sink（测试 / 重定向）默认不加 ANSI；终端里按 stdout 的 TTY 判断
   const colors =
-    opts.colors ?? (opts.write ? false : resolveColorMode(process.env, process.stderr.isTTY === true));
+    opts.colors ??
+    (opts.writeObservation ? false : resolveColorMode(process.env, process.stdout.isTTY === true));
   const columns = opts.columns !== undefined ? clamp(opts.columns) : defaultColumns();
-
-  const emit = (body: string) => {
-    if (level !== 'off') sink(`${body}\n`);
-  };
 
   const pendingCalls = new Map<number, ToolLogEntry>();
   let needsSeparator = false;
 
   const beginBlock = (): void => {
     if (needsSeparator) {
-      sink('\n');
+      observationSink('\n');
       needsSeparator = false;
     }
   };
 
   return {
     level,
+    observationLevel,
     tool(entry) {
-      if (level === 'off') return;
+      if (observationLevel === 'off') return;
 
       const phase = entry.phase;
 
       if (phase === 'call') {
         pendingCalls.set(entry.id, entry);
-        if (level === 'debug') {
+        if (observationLevel === 'debug') {
           beginBlock();
           for (const line of [
             ...auditLines(entry, columns, colors),
             titleLine(entry, columns, colors),
             ...detailLines(entry, columns, colors),
           ]) {
-            sink(`${line}\n`);
+            observationSink(`${line}\n`);
           }
         }
         return;
       }
 
+      // call 阶段只是结果卡片的标题，不单独留存
+      opts.record?.(entry);
+
       if (phase === 'approved' || phase === 'declined') {
-        sink(`${progressLine(entry, colors, columns)}\n`);
+        observationSink(`${progressLine(entry, colors, columns)}\n`);
         needsSeparator = true;
         return;
       }
 
       const hadPendingCall = pendingCalls.delete(entry.id);
-      const includeHeader = level !== 'debug' || !hadPendingCall;
+      const includeHeader = observationLevel !== 'debug' || !hadPendingCall;
       beginBlock();
-      for (const line of renderBlock(entry, phase, columns, colors, includeHeader)) sink(`${line}\n`);
+      for (const line of renderBlock(entry, phase, columns, colors, includeHeader)) observationSink(`${line}\n`);
       needsSeparator = true;
     },
     event(name, fields, eventLevel = 'info') {
       if (level === 'off') return;
       if (eventLevel === 'debug' && level !== 'debug') return;
 
-      const separated = needsSeparator;
-      if (separated) beginBlock();
       const body = formatEventFields(fields);
-      if (eventLevel === 'debug') {
-        // 底层诊断信息：视觉层级弱于工具卡片
-        emit(`${now().toISOString()} ${paint(`· ${name}`, { dim: true }, colors)}${body ? ` ${body}` : ''}`);
-        needsSeparator = separated;
-        return;
-      }
-      emit(`${now().toISOString()} event ${paint(name, { color: '36' }, colors)}${body ? ` ${body}` : ''}`);
-      needsSeparator = separated;
+      const label = eventLevel === 'debug' ? `· ${name}` : `event ${name}`;
+      eventSink(`${now().toISOString()} ${label}${body ? ` ${body}` : ''}\n`);
     },
   };
 }

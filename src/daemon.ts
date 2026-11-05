@@ -10,7 +10,9 @@ const START_TIMEOUT_MS = 15_000;
 export async function startDaemon(args: string[], config: Config): Promise<void> {
   mkdirSync(config.home, { recursive: true });
   const logPath = join(config.home, 'daemon.log');
+  const observationPath = join(config.home, 'observation.log');
   const logFd = openSync(logPath, 'a');
+  const observationFd = openSync(observationPath, 'a');
   const childArgs = args.filter((arg) => arg !== '--daemon' && arg !== '-d' && arg !== '--daemon-child');
   childArgs.push('--daemon-child');
   const launch = daemonCommand(childArgs);
@@ -20,11 +22,12 @@ export async function startDaemon(args: string[], config: Config): Promise<void>
       cwd: process.cwd(),
       env: process.env,
       detached: true,
-      stdio: ['ignore', 'ignore', logFd],
+      stdio: ['ignore', observationFd, logFd],
       windowsHide: true,
     });
   } finally {
     closeSync(logFd);
+    closeSync(observationFd);
   }
 
   let spawnError: Error | undefined;
@@ -41,7 +44,9 @@ export async function startDaemon(args: string[], config: Config): Promise<void>
     }
     const runtimePid = await readRuntimePid(config.home);
     if (runtimePid === child.pid) {
-      process.stdout.write(`mcpx-lite started in background (pid ${child.pid}); log: ${logPath}\n`);
+      process.stdout.write(
+        `mcpx-lite started in background (pid ${child.pid}); logs: ${logPath} (events), ${observationPath} (observation)\n`,
+      );
       return;
     }
     await delay(50);

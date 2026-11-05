@@ -163,6 +163,9 @@ async function executeTool(opts: {
 
     const result = await tool.handler(args, ctx, session, observer);
 
+    // session create / resume / get 的返回里带规范化后的 workspace，补进观测记录供 logs -w 过滤
+    sessionWorkspace ??= resultWorkspace(result);
+
     if (isApprovalRequiredResult(result)) {
       // 等待用户在审核卡片中做决定：还没有任何副作用，不写 history
       return toCallToolResult(result);
@@ -295,6 +298,12 @@ function auditFields(args: Record<string, unknown>): Record<string, unknown> {
 
 function resultFields(result: unknown): Record<string, unknown> {
   return summarizeResult(result);
+}
+
+function resultWorkspace(result: unknown): string | undefined {
+  if (typeof result !== 'object' || result === null) return undefined;
+  const workspace = (result as Record<string, unknown>)['workspace'];
+  return typeof workspace === 'string' ? workspace : undefined;
 }
 
 function summarizeResult(result: unknown): Record<string, unknown> {

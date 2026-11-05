@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { spawn } from 'node:child_process';
@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { createMcpConnection } from '../src/mcp-client.js';
 import type { ResolvedMcpServer } from '../src/mcp-config.js';
+import { readObservationRecords } from '../src/observation.js';
+import { createHttpClient } from './harness.js';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -112,6 +114,55 @@ describe('source runtime entry', () => {
       const stopped = await runCli(['--stop'], env);
       expect(stopped.code).toBe(0);
       activePid = undefined;
+    } finally {
+      if (activePid && isProcessAlive(activePid)) process.kill(activePid, 'SIGTERM');
+      await rm(temp, { recursive: true, force: true });
+    }
+  });
+
+  it('daemon 分离普通日志与观测日志，并按 workspace 记录观测', async () => {
+    const temp = await mkdtemp(join(tmpdir(), 'mcpx-lite-daemon-split-'));
+    const home = join(temp, 'home');
+    const workspace = join(temp, 'workspace');
+    await mkdir(workspace, { recursive: true });
+    const port = await availablePort();
+    const env = {
+      ...process.env,
+      MCPX_LITE_HOME: home,
+      MCPX_LITE_GLOBAL_SKILLS: join(temp, 'skills'),
+      MCPX_LITE_LOG: 'info',
+    };
+    let activePid: number | undefined;
+
+    try {
+      const started = await runCli(['--daemon', '--port', String(port)], env);
+      expect(started.code).toBe(0);
+      const state = await readRuntimeState(home);
+      activePid = state.pid;
+      await waitForEndpoint(port);
+
+      const client = createHttpClient(`http://127.0.0.1:${port}`);
+      const created = await client.callTool('session', { action: 'create', workspace });
+      expect(created.isError).toBe(false);
+      const sessionId = (created.data as { sessionId?: string }).sessionId;
+      expect(sessionId).toBeTruthy();
+
+      const listed = await client.callTool('skills', { action: 'list', sessionId });
+      expect(listed.isError).toBe(false);
+
+      const normal = await readFile(join(home, 'daemon.log'), 'utf8');
+      expect(normal).toContain('event listening');
+      expect(normal).not.toContain('• Skills');
+
+      const observation = await readFile(join(home, 'observation.log'), 'utf8');
+      expect(observation).toContain('• Skills');
+      expect(observation).not.toContain('event listening');
+
+      const resolvedWorkspace = await realpath(workspace);
+      const records = await readObservationRecords(home, { workspace: resolvedWorkspace });
+      expect(records.some((entry) => entry.tool === 'session' && entry.phase === 'done')).toBe(true);
+      expect(records.some((entry) => entry.tool === 'skills' && entry.phase === 'done')).toBe(true);
+      expect(await readObservationRecords(home, { workspace: join(temp, 'other') })).toEqual([]);
     } finally {
       if (activePid && isProcessAlive(activePid)) process.kill(activePid, 'SIGTERM');
       await rm(temp, { recursive: true, force: true });

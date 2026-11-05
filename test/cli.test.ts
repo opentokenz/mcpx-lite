@@ -30,14 +30,17 @@ describe('runtime CLI arguments', () => {
       MCPX_LITE_HOME: '/tmp/mcpx-home',
       MCPX_LITE_GLOBAL_SKILLS: '/tmp/mcpx-skills',
       MCPX_LITE_LOG: 'off',
+      MCPX_LITE_OBS: 'info',
     })).toMatchObject({
       host: '0.0.0.0',
       port: 9300,
       home: '/tmp/mcpx-home',
       globalSkillsDir: '/tmp/mcpx-skills',
       logLevel: 'off',
+      observationLevel: 'info',
     });
     expect(loadConfig({}).home).toBe(join(homedir(), '.mcpx-lite'));
+    expect(loadConfig({}).observationLevel).toBe('debug');
     expect(loadConfig({}).approvalsEnabled).toBe(true);
     expect(loadConfig({ MCPX_LITE_APPROVALS: 'off' }).approvalsEnabled).toBe(false);
   });
@@ -86,5 +89,20 @@ describe('runtime CLI arguments', () => {
     expect(() => parseCliArgs(['--port'])).toThrow(/requires a value/i);
     expect(() => parseCliArgs(['--port', 'abc'])).toThrow(/valid port/i);
     expect(() => parseCliArgs(['--port', '65536'])).toThrow(/valid port/i);
+    expect(() => parseCliArgs(['logs', '-w'])).toThrow(/requires a value/i);
+    expect(() => parseCliArgs(['-w', '/tmp/ws'])).toThrow(/logs/i);
+  });
+
+  it('supports logs with workspace filter and follow mode', async () => {
+    const { parseCliArgs } = await import('../src/index.js');
+
+    expect(parseCliArgs(['logs'])).toEqual({ mode: 'logs' });
+    expect(parseCliArgs(['logs', '-w', '/tmp/ws'])).toEqual({ mode: 'logs', workspace: '/tmp/ws' });
+    expect(parseCliArgs(['logs', '--workspace', '/tmp/ws', '-f'])).toEqual({
+      mode: 'logs',
+      workspace: '/tmp/ws',
+      follow: true,
+    });
+    expect(() => parseCliArgs(['logs', '--daemon'])).toThrow(/cannot be combined/i);
   });
 });

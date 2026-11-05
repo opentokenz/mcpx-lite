@@ -242,6 +242,7 @@ export async function createHarness(
   const logger = createLogger({
     level: 'debug',
     write: (line) => void logs.push(line.replace(/\n$/, '')),
+    writeObservation: (line) => void logs.push(line.replace(/\n$/, '')),
   });
 
   const sessions = new SessionStore({ home });

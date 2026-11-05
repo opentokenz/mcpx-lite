@@ -6,6 +6,8 @@ import { createApprovalCodec } from './approval.js';
 import { errorMessage } from './errors.js';
 import { DEFAULT_TTL_MS, TokenStore, createFilesRoute } from './downloads.js';
 import { createLogger, resolveLogLevel, type Logger, type LogLevel } from './log.js';
+import { runLogsCommand } from './logs.js';
+import { createObservationRecorder } from './observation.js';
 import { createMcpConnection } from './mcp-client.js';
 import { McpManager } from './mcp-manager.js';
 import { McpTrustStore } from './mcp-trust.js';
@@ -23,12 +25,21 @@ export interface Config {
   globalSkillsDir: string;
   downloadTtlMs: number;
   logLevel: LogLevel;
+  observationLevel: LogLevel;
   approvalsEnabled: boolean;
 }
 
-export type CliMode = 'foreground' | 'daemon' | 'stop' | 'daemon-child';
+export type CliMode = 'foreground' | 'daemon' | 'stop' | 'daemon-child' | 'logs';
 
-export function parseCliArgs(args: string[]): { mode: CliMode; port?: number; approvalsEnabled?: false } {
+export interface CliOptions {
+  mode: CliMode;
+  port?: number;
+  approvalsEnabled?: false;
+  workspace?: string;
+  follow?: boolean;
+}
+
+export function parseCliArgs(args: string[]): CliOptions {
   const modes: Record<string, CliMode> = {
     '--daemon': 'daemon',
     '-d': 'daemon',
@@ -38,9 +49,27 @@ export function parseCliArgs(args: string[]): { mode: CliMode; port?: number; ap
   let mode: CliMode = 'foreground';
   let port: number | undefined;
   let approvalsEnabled: false | undefined;
+  let workspace: string | undefined;
+  let follow = false;
 
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index]!;
+    if (arg === 'logs') {
+      if (mode !== 'foreground') throw new Error('Runtime arguments cannot be combined');
+      mode = 'logs';
+      continue;
+    }
+    if (arg === '--workspace' || arg === '-w') {
+      const value = args[index + 1];
+      if (!value || value.startsWith('-')) throw new Error(`${arg} requires a value`);
+      workspace = value;
+      index += 1;
+      continue;
+    }
+    if (arg === '--follow' || arg === '-f') {
+      follow = true;
+      continue;
+    }
     if (arg === '--no-approval') {
       approvalsEnabled = false;
       continue;
@@ -64,10 +93,16 @@ export function parseCliArgs(args: string[]): { mode: CliMode; port?: number; ap
     mode = next;
   }
 
+  if (mode !== 'logs' && (workspace !== undefined || follow)) {
+    throw new Error('--workspace and --follow only apply to logs');
+  }
+
   return {
     mode,
     ...(port === undefined ? {} : { port }),
     ...(approvalsEnabled === undefined ? {} : { approvalsEnabled }),
+    ...(workspace === undefined ? {} : { workspace }),
+    ...(follow ? { follow: true } : {}),
   };
 }
 
@@ -97,6 +132,7 @@ export function loadConfig(
     globalSkillsDir: env['MCPX_LITE_GLOBAL_SKILLS']?.trim() || join(homedir(), SKILLS_SUBDIR),
     downloadTtlMs: DEFAULT_TTL_MS,
     logLevel: resolveLogLevel(env['MCPX_LITE_LOG']),
+    observationLevel: resolveLogLevel(env['MCPX_LITE_OBS']),
     approvalsEnabled,
   };
 }
@@ -166,7 +202,13 @@ export function createHttpServer(deps: Deps): Server {
 }
 
 function createDeps(config: Config, logger?: Logger): { deps: Deps; logger: Logger } {
-  const resolvedLogger = logger ?? createLogger({ level: config.logLevel });
+  const resolvedLogger =
+    logger ??
+    createLogger({
+      level: config.logLevel,
+      observationLevel: config.observationLevel,
+      record: createObservationRecorder(config.home),
+    });
 
   return {
     logger: resolvedLogger,
@@ -211,6 +253,10 @@ export async function main(args: string[] = getCliArgs()): Promise<void> {
   if (cli.mode === 'stop') {
     const stopped = await stopRuntime(config.home);
     process.stdout.write(stopped ? 'mcpx-lite stopped\n' : 'mcpx-lite is not running\n');
+    return;
+  }
+  if (cli.mode === 'logs') {
+    await runLogsCommand({ home: config.home, workspace: cli.workspace, follow: cli.follow });
     return;
   }
   if (cli.mode === 'daemon') {
