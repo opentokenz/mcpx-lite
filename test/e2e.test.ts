@@ -10,9 +10,7 @@ import {
   expectApproval,
   expectError,
   expectOk,
-  mcpHeaders,
   toOutcome,
-  toolCallBody,
   type Harness,
 } from './harness.js';
 
@@ -33,7 +31,7 @@ afterEach(async () => {
 });
 
 describe('fetch 工具（进程内）', () => {
-  it('返回 resource_link + JSON（name / mimeType / size / url / expiresAt），URL 用请求 origin', async () => {
+  it('返回 embedded resource + JSON 摘要（name / mimeType / size / path / sha256）', async () => {
     await mkdir(join(h.workspace, 'dist'), { recursive: true });
     await writeFile(join(h.workspace, 'dist', 'report.pdf'), PDF_BYTES);
 
@@ -44,7 +42,7 @@ describe('fetch 工具（进程内）', () => {
       sessionId: created['sessionId'] as string,
       path: 'dist/report.pdf',
       goal: '把报告交给用户',
-      reason: '产物需要下载',
+      reason: '产物需要交付',
     });
     const payload = expectOk(outcome) as Record<string, unknown>;
 
@@ -55,20 +53,19 @@ describe('fetch 工具（进程内）', () => {
     expect(payload['mimeType']).toBe('application/pdf');
     expect(payload['size']).toBe(PDF_BYTES.length);
     expect(payload['path']).toBe(join(h.workspace, 'dist', 'report.pdf'));
-    expect(payload['url']).toMatch(/^http:\/\/127\.0\.0\.1:29090\/files\/file_[A-Za-z0-9_-]{32}$/);
-    expect(Date.parse(payload['expiresAt'] as string)).toBeGreaterThan(Date.now());
+    expect(payload['encoding']).toBe('base64');
+    expect(payload['sha256']).toBe(createHash('sha256').update(PDF_BYTES).digest('hex'));
+    expect(payload).not.toHaveProperty('url');
+    expect(payload).not.toHaveProperty('expiresAt');
 
-    const link = outcome.content?.[0];
-    expect(link).toMatchObject({
-      type: 'resource_link',
-      uri: payload['url'],
-      name: 'report.pdf',
-      mimeType: 'application/pdf',
-      size: PDF_BYTES.length,
-    });
+    const embedded = outcome.content?.[0] as { type: string; resource: { uri: string; blob: string } };
+    expect(embedded.type).toBe('resource');
+    expect(embedded.resource.uri).toBe(`file://${join(h.workspace, 'dist', 'report.pdf')}`);
+    expect(Buffer.from(embedded.resource.blob, 'base64').equals(PDF_BYTES)).toBe(true);
+    expect(outcome.content?.some((block) => block.type === 'resource_link')).toBe(false);
   });
 
-  it('workspace 外导出需要确认（确认前不签发链接）；目录与不存在的文件报错', async () => {
+  it('workspace 外导出需要确认（确认前不读取内容）；目录与不存在的文件报错', async () => {
     const outside = join(h.workspace, '..', 'outside-artifact.txt');
     await writeFile(outside, 'artifact\n', 'utf8');
     await mkdir(join(h.workspace, 'adir'), { recursive: true });
@@ -81,13 +78,13 @@ describe('fetch 工具（进程内）', () => {
       h.callTool('fetch', { sessionId, goal: '获取文件', reason: '需要原始文件', ...args });
     const fetchArgs = { sessionId, path: outside, goal: '获取文件', reason: '需要原始文件' };
 
-    // 首轮：只返回审核卡片/token，不签发任何下载链接
+    // 首轮：只返回审核卡片/token，不返回任何文件内容
     const gated = await h.callTool('fetch', fetchArgs);
     expect(expectApproval(gated).approvalToken).toMatch(/^apr_/);
     expect(h.logs.join('\n')).toContain('fetch.outside-workspace');
-    expect(h.logs.some((line) => line.includes('download-mint'))).toBe(false);
+    expect(gated.text).not.toContain(Buffer.from('artifact\n').toString('base64'));
 
-    // 确认后才签发链接
+    // 确认后才读取并返回内容
     const confirmed = expectOk(await h.callToolApproving('fetch', fetchArgs));
     expect(confirmed['name']).toBe('outside-artifact.txt');
 
@@ -96,7 +93,7 @@ describe('fetch 工具（进程内）', () => {
     expect(expectError(await fetchFile({ path: 'nope.bin' }))).toMatch(/does not exist/);
   });
 
-  it('delivery=base64：内联返回 embedded resource + 摘要，字节一致且不签发链接', async () => {
+  it('内联返回 embedded resource + 摘要，字节一致', async () => {
     await mkdir(join(h.workspace, 'dist'), { recursive: true });
     const bytes = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00, 0xff, 0x10, 0x2f]);
     await writeFile(join(h.workspace, 'dist', 'inline.zip'), bytes);
@@ -107,9 +104,8 @@ describe('fetch 工具（进程内）', () => {
     const outcome = await h.callTool('fetch', {
       sessionId: created['sessionId'] as string,
       path: 'dist/inline.zip',
-      delivery: 'base64',
       goal: '内联拿到产物',
-      reason: '链接客户端不可达',
+      reason: '需要原始字节',
     });
 
     expect(outcome.isError).toBe(false);
@@ -134,8 +130,8 @@ describe('fetch 工具（进程内）', () => {
     });
     expect(summary['sha256']).toBe(createHash('sha256').update(bytes).digest('hex'));
 
-    // 内联模式不签发下载链接
-    expect(h.logs.some((line) => line.includes('download-mint'))).toBe(false);
+    // 不再签发下载链接
+    expect(outcome.content?.some((block) => block.type === 'resource_link')).toBe(false);
 
     // base64 正文（连同 sha256）不会进终端日志：摘要只记块数与类型
     const flat = h.logs.join('').replace(/[│\s]+/g, '');
@@ -144,28 +140,26 @@ describe('fetch 工具（进程内）', () => {
     expect(flat).not.toContain(String(summary['sha256']));
   });
 
-  it('delivery=base64 超过上限：报错并提示改用 link', async () => {
+  it('超过 1 MiB 的文件也能内联（无大小上限）', async () => {
     await mkdir(join(h.workspace, 'dist'), { recursive: true });
-    await writeFile(join(h.workspace, 'dist', 'big.bin'), Buffer.alloc(1_048_577, 1));
+    const bytes = Buffer.alloc(1_048_577, 1);
+    await writeFile(join(h.workspace, 'dist', 'big.bin'), bytes);
 
     const created = expectOk(
       await h.callTool('session', { action: 'create', workspace: h.workspace, goal: '交付', reason: '开始任务' }),
     );
-    const message = expectError(
-      await h.callTool('fetch', {
-        sessionId: created['sessionId'] as string,
-        path: 'dist/big.bin',
-        delivery: 'base64',
-        goal: '内联拿到大文件',
-        reason: '链接不可达',
-      }),
-    );
+    const outcome = await h.callTool('fetch', {
+      sessionId: created['sessionId'] as string,
+      path: 'dist/big.bin',
+      goal: '内联拿到大文件',
+      reason: '需要原始字节',
+    });
 
-    expect(message).toMatch(/too large for inline base64/);
-    expect(message).toMatch(/delivery=link/);
+    const embedded = outcome.content?.[0] as { resource: { blob: string } } | undefined;
+    expect(Buffer.from(embedded?.resource.blob ?? '', 'base64').equals(bytes)).toBe(true);
   });
 
-  it('workspace 外 + delivery=base64：确认前不读内容、不返回数据', async () => {
+  it('workspace 外：确认前不读内容、不返回数据', async () => {
     const outside = join(h.workspace, '..', 'outside-inline.bin');
     const bytes = Buffer.from('SECRET-INLINE-BYTES');
     await writeFile(outside, bytes);
@@ -176,7 +170,6 @@ describe('fetch 工具（进程内）', () => {
     const args = {
       sessionId: created['sessionId'] as string,
       path: outside,
-      delivery: 'base64' as const,
       goal: '内联拿到外部文件',
       reason: '需要原始字节',
     };
@@ -192,18 +185,20 @@ describe('fetch 工具（进程内）', () => {
     expect(Buffer.from(embedded?.resource.blob ?? '', 'base64').toString()).toBe('SECRET-INLINE-BYTES');
   });
 
-  it('确认后修改 delivery：旧 approvalToken 不授权新交付方式', async () => {
-    const outside = join(h.workspace, '..', 'outside-delivery.txt');
-    await writeFile(outside, 'x', 'utf8');
+  it('确认后修改 path：旧 approvalToken 不授权新目标', async () => {
+    const outsideA = join(h.workspace, '..', 'outside-a.txt');
+    const outsideB = join(h.workspace, '..', 'outside-b.txt');
+    await writeFile(outsideA, 'a', 'utf8');
+    await writeFile(outsideB, 'b', 'utf8');
 
     const created = expectOk(
       await h.callTool('session', { action: 'create', workspace: h.workspace, goal: '交付', reason: '开始任务' }),
     );
     const sessionId = created['sessionId'] as string;
-    const first = await h.callTool('fetch', { sessionId, path: outside, goal: '交付', reason: '需要文件' });
+    const first = await h.callTool('fetch', { sessionId, path: outsideA, goal: '交付', reason: '需要文件' });
     const token = expectApproval(first).approvalToken;
 
-    const changed = { sessionId, path: outside, delivery: 'base64', goal: '交付', reason: '需要文件' };
+    const changed = { sessionId, path: outsideB, goal: '交付', reason: '需要文件' };
     const retry = toOutcome(await h.client.send(approvalRetryBody('fetch', changed, token)));
 
     expect(retry.isError).toBe(true);
@@ -314,7 +309,7 @@ describe('真实 HTTP 端到端', () => {
     }
   });
 
-  it('session → write → shell → fetch → GET /files/:token 走完整链路，字节一致', async () => {
+  it('session → write → shell → fetch 走完整链路，base64 字节一致', async () => {
     server = await h.startHttpServer();
     const client = server.client;
 
@@ -352,56 +347,35 @@ describe('真实 HTTP 端到端', () => {
     );
     expect((ran['stdout'] as string).trim()).toBe(String(Buffer.byteLength(HELLO)));
 
-    const fetched = expectOk(
-      await client.callTool('fetch', {
-        sessionId,
-        path: 'dist/hello.txt',
-        goal: '交付产物',
-        reason: '远端需要拿到文件',
-      }),
+    const fetchedOutcome = await client.callTool('fetch', {
+      sessionId,
+      path: 'dist/hello.txt',
+      goal: '交付产物',
+      reason: '远端需要拿到文件',
+    });
+    expectOk(fetchedOutcome);
+
+    const embedded = fetchedOutcome.content?.[0] as { type: string; resource: { blob: string } };
+    expect(embedded.type).toBe('resource');
+    expect(Buffer.from(embedded.resource.blob, 'base64').toString('utf8')).toBe(HELLO);
+    expect(Buffer.from(embedded.resource.blob, 'base64').toString('utf8')).toBe(
+      await readFile(join(h.workspace, 'dist', 'hello.txt'), 'utf8'),
     );
-    const url = fetched['url'] as string;
-    expect(url.startsWith(server.origin)).toBe(true);
 
-    const response = await fetch(url);
-    const body = await response.text();
-
-    expect(response.status).toBe(200);
-    expect(response.headers.get('content-disposition')).toContain('hello.txt');
-    expect(body).toBe(HELLO);
-    expect(body).toBe(await readFile(join(h.workspace, 'dist', 'hello.txt'), 'utf8'));
-
-    // 每个工具的调用都写进了 history，且日志里有 mint / fetch 事件
+    // 每个工具的调用都写进了 history，且日志里不再出现下载链接
     const session = expectOk(await client.callTool('session', { action: 'get', sessionId, goal: 'g', reason: 'r' }));
     expect((session['history'] as unknown[]).map((entry) => (entry as { tool: string }).tool)).toEqual([
       'write',
       'shell',
       'fetch',
     ]);
-    expect(h.logs.some((line) => line.includes('download-mint') && line.includes('hello.txt'))).toBe(true);
-    expect(h.logs.some((line) => line.includes('files-fetch') && line.includes('status=200'))).toBe(true);
+    expect(h.logs.some((line) => line.includes('/files/'))).toBe(false);
   });
 
-  it('未知路径 404；token 篡改 / 重复使用过期链接 404', async () => {
+  it('未知路径 404：/files 下载入口已移除', async () => {
     server = await h.startHttpServer();
-    const client = server.client;
-    await mkdir(join(h.workspace, 'dist'), { recursive: true });
-    await writeFile(join(h.workspace, 'dist', 'a.txt'), 'a\n', 'utf8');
 
-    const created = expectOk(await client.callTool('session', { action: 'create', workspace: h.workspace, goal: 'g', reason: 'r' }));
-    const fetched = expectOk(
-      await client.callTool('fetch', {
-        sessionId: created['sessionId'] as string,
-        path: 'dist/a.txt',
-        goal: 'g',
-        reason: 'r',
-      }),
-    );
-    const token = (fetched['url'] as string).split('/files/')[1] ?? '';
-    const tamperedToken = `${token.slice(0, -1)}${token.endsWith('A') ? 'B' : 'A'}`;
-
-    expect(tamperedToken).not.toBe(token);
-    expect((await fetch(`${server.origin}/files/${tamperedToken}`)).status).toBe(404);
+    expect((await fetch(`${server.origin}/files/file_${'a'.repeat(32)}`)).status).toBe(404);
     expect((await fetch(`${server.origin}/files?path=/etc/passwd`)).status).toBe(404);
     expect((await fetch(`${server.origin}/nope`)).status).toBe(404);
     expect((await fetch(`${server.origin}/`)).status).toBe(404);
@@ -462,55 +436,6 @@ describe('真实 HTTP 端到端', () => {
     expect(loadConfig({ MCPX_LITE_LOG: 'off' }).logLevel).toBe('off');
   });
 
-  it('fetch 链接的 origin 优先取反向代理头（公网域名）', async () => {
-    server = await h.startHttpServer();
-    const { origin, client } = server;
-    await mkdir(join(h.workspace, 'dist'), { recursive: true });
-    await writeFile(join(h.workspace, 'dist', 'a.txt'), 'a\n', 'utf8');
-
-    const created = expectOk(
-      await client.callTool('session', { action: 'create', workspace: h.workspace, goal: '交付', reason: '开始任务' }),
-    );
-    const sessionId = created['sessionId'] as string;
-
-    const callWithHeaders = async (extra: Record<string, string>) => {
-      const body = toolCallBody('fetch', {
-        sessionId,
-        path: 'dist/a.txt',
-        goal: '交付产物',
-        reason: '远端需要文件',
-      });
-      const response = await fetch(`${origin}/mcp`, {
-        method: 'POST',
-        headers: { ...mcpHeaders(body), ...extra },
-        body: JSON.stringify(body),
-      });
-      return toOutcome((await response.json()) as Record<string, unknown>);
-    };
-
-    // RFC 7239 Forwarded
-    const forwarded = expectOk(await callWithHeaders({ forwarded: 'proto=https;host=pi.example.com' }));
-    expect(forwarded['url']).toMatch(/^https:\/\/pi\.example\.com\/files\/file_/);
-
-    // 事实标准 X-Forwarded-*
-    const xforwarded = await callWithHeaders({
-      'x-forwarded-proto': 'https',
-      'x-forwarded-host': 'pi.example.com:8443',
-    });
-    const payload = expectOk(xforwarded);
-    expect(payload['url']).toMatch(/^https:\/\/pi\.example\.com:8443\/files\/file_/);
-    expect((xforwarded.content?.[0] as { uri?: string }).uri).toBe(payload['url']);
-
-    // 没有代理头时回退到服务配置的 host:port（不再是代理域名）
-    h.deps.config.host = '0.0.0.0';
-    const direct = expectOk(await callWithHeaders({}));
-    expect(direct['url']).not.toContain('pi.example.com');
-    expect(direct['url']).toMatch(/\/files\/file_/);
-    expect(direct['url']).toContain('0.0.0.0');
-
-    // 通配监听地址 + 推断不出对外地址 → 记一条告警，便于定位「客户端拿不到域名」
-    expect(h.logs.some((line) => line.includes('fetch-origin-warning'))).toBe(true);
-  });
 });
 
 describe('真实 HTTP 端到端：安全确认（MRTR）', () => {

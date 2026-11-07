@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { spawn } from 'node:child_process';
@@ -169,6 +169,89 @@ describe('source runtime entry', () => {
     }
   });
 
+  it('auth --rotate 写入 auth.json，auth 打印 token 来源', async () => {
+    const temp = await mkdtemp(join(tmpdir(), 'mcpx-lite-auth-cli-'));
+    const home = join(temp, 'home');
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      MCPX_LITE_HOME: home,
+      MCPX_LITE_GLOBAL_SKILLS: join(temp, 'skills'),
+      MCPX_LITE_LOG: 'off',
+    };
+    delete env['MCPX_LITE_AUTH_TOKEN'];
+
+    try {
+      const rotated = await runCli(['auth', '--rotate'], env);
+      expect(rotated.code).toBe(0);
+      expect(rotated.stdout).toContain(join(home, 'auth.json'));
+
+      const written = JSON.parse(await readFile(join(home, 'auth.json'), 'utf8')) as { token: string };
+      expect(written.token).toMatch(/^mcp_[A-Za-z0-9_-]{43}$/);
+
+      const shown = await runCli(['auth'], env);
+      expect(shown.code).toBe(0);
+      expect(shown.stdout).toContain(written.token);
+      expect(shown.stdout).toContain('auth.json');
+    } finally {
+      await rm(temp, { recursive: true, force: true });
+    }
+  });
+
+  it('auth.json 非法时拒绝启动并指出文件路径', async () => {
+    const temp = await mkdtemp(join(tmpdir(), 'mcpx-lite-auth-invalid-'));
+    const home = join(temp, 'home');
+    await mkdir(home, { recursive: true });
+    await writeFile(join(home, 'auth.json'), 'not json', 'utf8');
+    const port = await availablePort();
+
+    try {
+      const result = await runCli(['--port', String(port)], {
+        ...process.env,
+        MCPX_LITE_HOME: home,
+        MCPX_LITE_GLOBAL_SKILLS: join(temp, 'skills'),
+        MCPX_LITE_LOG: 'off',
+      });
+
+      expect(result.code).not.toBe(0);
+      expect(result.stderr).toContain('auth.json');
+    } finally {
+      await rm(temp, { recursive: true, force: true });
+    }
+  });
+
+  it('绑定非回环地址且未配置 token 时仍可启动，并记录无鉴权警告', async () => {
+    const temp = await mkdtemp(join(tmpdir(), 'mcpx-lite-non-loopback-'));
+    const home = join(temp, 'home');
+    const port = await availablePort();
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      MCPX_LITE_HOST: '0.0.0.0',
+      MCPX_LITE_HOME: home,
+      MCPX_LITE_GLOBAL_SKILLS: join(temp, 'skills'),
+      MCPX_LITE_LOG: 'info',
+    };
+    delete env['MCPX_LITE_AUTH_TOKEN'];
+    let activePid: number | undefined;
+
+    try {
+      const started = await runCli(['--daemon', '--port', String(port)], env);
+      expect(started.code).toBe(0);
+      const state = await readRuntimeState(home);
+      activePid = state.pid;
+      await waitForEndpoint(port);
+
+      const log = await readFile(join(home, 'daemon.log'), 'utf8');
+      expect(log).toMatch(/无鉴权/);
+
+      const stopped = await runCli(['--stop'], env);
+      expect(stopped.code).toBe(0);
+      activePid = undefined;
+    } finally {
+      if (activePid && isProcessAlive(activePid)) process.kill(activePid, 'SIGTERM');
+      await rm(temp, { recursive: true, force: true });
+    }
+  });
+
   it('leaves an unrelated listener running when its port is requested', async () => {
     const temp = await mkdtemp(join(tmpdir(), 'mcpx-lite-port-in-use-'));
     const home = join(temp, 'home');
@@ -197,7 +280,7 @@ describe('source runtime entry', () => {
   });
 });
 
-async function runCli(args: string[], env: NodeJS.ProcessEnv): Promise<{ code: number | null; stderr: string }> {
+async function runCli(args: string[], env: NodeJS.ProcessEnv): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return runCommand(process.execPath, [
     join(root, 'node_modules', 'tsx', 'dist', 'cli.mjs'),
     join(root, 'src', 'bin.ts'),
@@ -205,7 +288,7 @@ async function runCli(args: string[], env: NodeJS.ProcessEnv): Promise<{ code: n
   ], env);
 }
 
-async function runBinaryCli(args: string[], env: NodeJS.ProcessEnv): Promise<{ code: number | null; stderr: string }> {
+async function runBinaryCli(args: string[], env: NodeJS.ProcessEnv): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return runCommand(env['MCPX_LITE_BINARY']!, args, env);
 }
 
@@ -213,9 +296,11 @@ async function runCommand(
   command: string,
   args: string[],
   env: NodeJS.ProcessEnv,
-): Promise<{ code: number | null; stderr: string }> {
-  const child = spawn(command, args, { cwd: root, env, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
+): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  const child = spawn(command, args, { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  let stdout = '';
   let stderr = '';
+  child.stdout?.on('data', (chunk: Buffer) => { stdout += chunk.toString(); });
   child.stderr?.on('data', (chunk: Buffer) => { stderr += chunk.toString(); });
   const code = await new Promise<number | null>((resolve, reject) => {
     const timeout = setTimeout(() => {
@@ -231,7 +316,7 @@ async function runCommand(
       reject(error);
     });
   });
-  return { code, stderr };
+  return { code, stdout, stderr };
 }
 
 async function readRuntimeState(home: string): Promise<{ pid: number }> {

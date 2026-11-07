@@ -3,8 +3,7 @@ import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { localhostHostValidation, localhostOriginValidation, toNodeHandler } from '@modelcontextprotocol/node';
 import { createApprovalCodec } from './approval.js';
-import { errorMessage } from './errors.js';
-import { DEFAULT_TTL_MS, TokenStore, createFilesRoute } from './downloads.js';
+import { checkBearer, AUTH_ENV, AUTH_FILE, loadAuthToken, writeAuthToken, type AuthState } from './auth.js';
 import { createLogger, resolveLogLevel, type Logger, type LogLevel } from './log.js';
 import { runLogsCommand } from './logs.js';
 import { createObservationRecorder } from './observation.js';
@@ -23,13 +22,12 @@ export interface Config {
   port: number;
   home: string;
   globalSkillsDir: string;
-  downloadTtlMs: number;
   logLevel: LogLevel;
   observationLevel: LogLevel;
   approvalsEnabled: boolean;
 }
 
-export type CliMode = 'foreground' | 'daemon' | 'stop' | 'daemon-child' | 'logs';
+export type CliMode = 'foreground' | 'daemon' | 'stop' | 'daemon-child' | 'logs' | 'auth';
 
 export interface CliOptions {
   mode: CliMode;
@@ -37,6 +35,7 @@ export interface CliOptions {
   approvalsEnabled?: false;
   workspace?: string;
   follow?: boolean;
+  rotate?: true;
 }
 
 export function parseCliArgs(args: string[]): CliOptions {
@@ -51,12 +50,22 @@ export function parseCliArgs(args: string[]): CliOptions {
   let approvalsEnabled: false | undefined;
   let workspace: string | undefined;
   let follow = false;
+  let rotate = false;
 
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index]!;
     if (arg === 'logs') {
       if (mode !== 'foreground') throw new Error('Runtime arguments cannot be combined');
       mode = 'logs';
+      continue;
+    }
+    if (arg === 'auth') {
+      if (mode !== 'foreground') throw new Error('Runtime arguments cannot be combined');
+      mode = 'auth';
+      continue;
+    }
+    if (arg === '--rotate') {
+      rotate = true;
       continue;
     }
     if (arg === '--workspace' || arg === '-w') {
@@ -93,8 +102,15 @@ export function parseCliArgs(args: string[]): CliOptions {
     mode = next;
   }
 
-  if (mode !== 'logs' && (workspace !== undefined || follow)) {
-    throw new Error('--workspace and --follow only apply to logs');
+  if (mode === 'auth') {
+    if (port !== undefined || approvalsEnabled !== undefined || workspace !== undefined || follow) {
+      throw new Error('auth cannot be combined with runtime arguments');
+    }
+  } else {
+    if (rotate) throw new Error('--rotate only applies to auth');
+    if (mode !== 'logs' && (workspace !== undefined || follow)) {
+      throw new Error('--workspace and --follow only apply to logs');
+    }
   }
 
   return {
@@ -103,6 +119,7 @@ export function parseCliArgs(args: string[]): CliOptions {
     ...(approvalsEnabled === undefined ? {} : { approvalsEnabled }),
     ...(workspace === undefined ? {} : { workspace }),
     ...(follow ? { follow: true } : {}),
+    ...(rotate ? { rotate: true } : {}),
   };
 }
 
@@ -130,7 +147,6 @@ export function loadConfig(
     port: portOverride ?? (Number.isFinite(port) && port > 0 ? port : DEFAULT_PORT),
     home: env['MCPX_LITE_HOME']?.trim() || DEFAULT_HOME,
     globalSkillsDir: env['MCPX_LITE_GLOBAL_SKILLS']?.trim() || join(homedir(), SKILLS_SUBDIR),
-    downloadTtlMs: DEFAULT_TTL_MS,
     logLevel: resolveLogLevel(env['MCPX_LITE_LOG']),
     observationLevel: resolveLogLevel(env['MCPX_LITE_OBS']),
     approvalsEnabled,
@@ -147,15 +163,12 @@ function header(value: string | string[] | undefined): string {
 }
 
 /**
- * 一个端口同时提供两个入口：
- * - POST /mcp         → MCP 2026-07-28（Streamable HTTP）
- * - GET  /files/:token → fetch 工具签发的一次性文件链接
+ * 一个端口只提供 MCP 入口：POST /mcp → MCP 2026-07-28（Streamable HTTP）。
  * 其余路径 404。回环绑定启用 Host / Origin 校验，防止 DNS rebinding。
  */
 export function createHttpServer(deps: Deps): Server {
   const handler = buildHandler(deps);
   const nodeHandler = toNodeHandler(handler);
-  const filesRoute = createFilesRoute({ tokens: deps.downloads, logger: deps.logger });
   const loopback = isLoopback(deps.config.host);
   const validateHost = loopback ? localhostHostValidation() : undefined;
   const validateOrigin = loopback ? localhostOriginValidation() : undefined;
@@ -166,6 +179,16 @@ export function createHttpServer(deps: Deps): Server {
 
     const pathname = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`).pathname;
     if (pathname === '/mcp') {
+      // 鉴权在进入 MCP handler 之前：未通过时不解析 JSON-RPC，也不触碰 session。
+      if (deps.auth.token && !checkBearer(req.headers.authorization, deps.auth.token)) {
+        deps.logger.event('mcp-unauthorized', { method: req.method ?? '' }, 'debug');
+        res.writeHead(401, {
+          'content-type': 'application/json',
+          'www-authenticate': 'Bearer realm="mcpx-lite"',
+        });
+        res.end('{"error":"unauthorized"}');
+        return;
+      }
       // 入站观测：谁在用、调哪个方法/工具、什么状态、耗时多久（debug 级诊断，不淹没工具卡片）
       const startedAt = Date.now();
       res.once('finish', () => {
@@ -186,22 +209,17 @@ export function createHttpServer(deps: Deps): Server {
       return;
     }
 
-    void filesRoute(req, res)
-      .then((handled) => {
-        if (handled) return;
-        deps.logger.event('http-not-found', { method: req.method ?? '', path: pathname });
-        res.writeHead(404, { 'content-type': 'application/json' });
-        res.end('{"error":"not found"}');
-      })
-      .catch((error: unknown) => {
-        deps.logger.event('files-route-error', { error: errorMessage(error) });
-        if (!res.headersSent) res.writeHead(500, { 'content-type': 'application/json' });
-        res.end('{"error":"internal error"}');
-      });
+    deps.logger.event('http-not-found', { method: req.method ?? '', path: pathname });
+    res.writeHead(404, { 'content-type': 'application/json' });
+    res.end('{"error":"not found"}');
   });
 }
 
-function createDeps(config: Config, logger?: Logger): { deps: Deps; logger: Logger } {
+function createDeps(
+  config: Config,
+  logger?: Logger,
+  auth: AuthState = { source: 'none' },
+): { deps: Deps; logger: Logger } {
   const resolvedLogger =
     logger ??
     createLogger({
@@ -215,7 +233,7 @@ function createDeps(config: Config, logger?: Logger): { deps: Deps; logger: Logg
     deps: {
       sessions: new SessionStore({ home: config.home }),
       skills: new SkillIndex({ globalSkillsDir: config.globalSkillsDir }),
-      downloads: new TokenStore({ ttlMs: config.downloadTtlMs }),
+      auth,
       logger: resolvedLogger,
       approvals: createApprovalCodec({ enabled: config.approvalsEnabled }),
       mcpManager: new McpManager({ connect: createMcpConnection }),
@@ -259,13 +277,34 @@ export async function main(args: string[] = getCliArgs()): Promise<void> {
     await runLogsCommand({ home: config.home, workspace: cli.workspace, follow: cli.follow });
     return;
   }
+  if (cli.mode === 'auth') {
+    const state = await loadAuthToken({ env: process.env, home: config.home });
+    if (cli.rotate) {
+      const written = await writeAuthToken(config.home);
+      process.stdout.write(`token written to ${written.path} (mode 0600)\ntoken: ${written.token}\n`);
+      process.stdout.write('note: restart the running server for the new token to take effect\n');
+      if (state.source === 'env') {
+        process.stdout.write(`note: ${AUTH_ENV} is set and takes precedence over the file\n`);
+      }
+      return;
+    }
+    if (!state.token) {
+      process.stdout.write(`auth disabled: no token in ${AUTH_ENV} or ${join(config.home, AUTH_FILE)}\n`);
+      process.stdout.write('run `mcpx-lite auth --rotate` to generate one\n');
+      return;
+    }
+    const source = state.source === 'env' ? AUTH_ENV : join(config.home, AUTH_FILE);
+    process.stdout.write(`auth: ${source}\ntoken: ${state.token}\n`);
+    return;
+  }
   if (cli.mode === 'daemon') {
     await startDaemon(args, config);
     return;
   }
 
   await stopRuntime(config.home);
-  const { deps, logger } = createDeps(config);
+  const auth = await loadAuthToken({ env: process.env, home: config.home });
+  const { deps, logger } = createDeps(config, undefined, auth);
   const server = createHttpServer(deps);
 
   await new Promise<void>((ready, reject) => {
@@ -299,9 +338,14 @@ export async function main(args: string[] = getCliArgs()): Promise<void> {
       message: '审批已关闭：危险 shell、越界文件操作、trash 与 MCP 首次连接/调用将不再等待确认',
     });
   }
+  if (auth.token) {
+    logger.event('auth-enabled', { source: auth.source });
+  }
   if (!isLoopback(config.host)) {
     logger.event('warning', {
-      message: '绑定非回环地址且无鉴权：任何能访问该端口的客户端都可以读写本机文件',
+      message: auth.token
+        ? '绑定非回环地址：/mcp 要求 Authorization: Bearer <token>'
+        : '绑定非回环地址且无鉴权：任何能访问该端口的客户端都可以读写本机文件',
     });
   }
 

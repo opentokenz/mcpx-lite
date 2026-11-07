@@ -39,13 +39,30 @@ pnpm start -- --stop
 | `read` / `write` / `edit` | 读取和修改文件 |
 | `trash` | 将文件或目录移入系统回收站 |
 | `shell` | 在本机执行命令 |
-| `fetch` | 将本机文件交付给客户端 |
+| `fetch` | 以 base64 内联把本机文件交付给客户端 |
 
 ## 安全与审批
 
 审批默认开启：危险 Shell 命令、workspace 外的 `write` / `edit` / `fetch`、所有 `trash`、项目 MCP 配置首次连接及下游 MCP 服务首次调用都需要确认。`read` 不受 workspace 限制；Shell 也能访问 workspace 之外的路径，因此 workspace 不是沙箱。
 
-可以用 `--no-approval` 或 `MCPX_LITE_APPROVALS=off` 关闭全部审批。此时危险操作会直接执行；关闭审批不会增加隔离或回滚能力。将服务监听到非本机地址时也没有鉴权，请只在可信网络中使用。
+可以用 `--no-approval` 或 `MCPX_LITE_APPROVALS=off` 关闭全部审批。此时危险操作会直接执行；关闭审批不会增加隔离或回滚能力。
+
+## 鉴权
+
+`/mcp` 支持静态 Bearer token，默认不启用。配置了 token 就强制校验：每个请求都必须带 `Authorization: Bearer <token>`，否则返回 `401` 和 `WWW-Authenticate: Bearer realm="mcpx-lite"`。token 放在 query string 里不会被接受。
+
+token 来源按优先级：环境变量 `MCPX_LITE_AUTH_TOKEN`，其次 `~/.mcpx-lite/auth.json`（`{"token":"..."}`，权限 0600）。`auth.json` 存在但内容非法时服务拒绝启动，不会静默降级为无鉴权。
+
+```bash
+mcpx-lite auth            # 查看 token 来源与 token
+mcpx-lite auth --rotate   # 生成新 token 写入 ~/.mcpx-lite/auth.json
+```
+
+服务在启动时读取一次 token；`auth --rotate` 只影响之后启动的进程，轮换后需要重启服务。环境变量优先于文件，同时设置时 `auth --rotate` 的写入不会生效。
+
+这是 MCP 授权规范中 Bearer 凭证的最小实现，不包含 OAuth 发现（Protected Resource Metadata、授权服务器、动态客户端注册、scope）。客户端需要手工配置请求头。
+
+未配置 token 时 `/mcp` 不鉴权；绑定非回环地址会打印警告，但仍可启动。
 
 ## 日志
 
@@ -86,6 +103,7 @@ pnpm start -- logs -w ~/proj/a -f           # 只看该目录，持续追踪
 | `MCPX_LITE_LOG` | `debug` | 普通日志级别：`debug`、`info` 或 `off` |
 | `MCPX_LITE_OBS` | `debug` | 观测日志级别：`debug`、`info` 或 `off` |
 | `MCPX_LITE_APPROVALS` | `on` | 设为 `off` 关闭审批 |
+| `MCPX_LITE_AUTH_TOKEN` | 未设置 | `/mcp` 的 Bearer token；未设置时读取 `~/.mcpx-lite/auth.json` |
 
 下游 MCP 服务可配置在 `~/.agents/mcp.json`，或项目 workspace 下的 `.mcp.json`。同名项目配置覆盖全局配置；项目配置首次连接前需要审批。示例：
 
@@ -105,7 +123,7 @@ pnpm start -- logs -w ~/proj/a -f           # 只看该目录，持续追踪
 
 ## 文件交付
 
-`fetch` 默认返回 5 分钟有效的下载链接，也可使用 `delivery: "base64"` 将文件内容放入响应；内联文件上限为 1 MiB。workspace 外文件在审批通过前不会被读取或签发链接。
+`fetch` 只有一种交付方式：把文件内容以 base64 放进响应的 embedded resource，并附带 `name` / `mimeType` / `size` / `path` / `sha256` 摘要。没有下载链接，也没有大小上限；大文件会显著增大响应体和进程内存占用。workspace 外文件在审批通过前不会被读取。
 
 ## 构建与开发
 

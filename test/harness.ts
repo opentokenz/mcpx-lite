@@ -4,7 +4,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createMcpHandler } from '@modelcontextprotocol/server';
 import { createApprovalCodec } from '../src/approval.js';
-import { TokenStore } from '../src/downloads.js';
 import { createHttpServer, loadConfig } from '../src/index.js';
 import { createLogger, type Logger } from '../src/log.js';
 import { createMcpConnection } from '../src/mcp-client.js';
@@ -78,7 +77,6 @@ export interface Harness {
   deps: Deps;
   sessions: SessionStore;
   skills: SkillIndex;
-  downloads: TokenStore;
   handler: ReturnType<typeof createMcpHandler>;
   client: McpClient;
   callTool(name: string, args: Record<string, unknown>): Promise<ToolCallOutcome>;
@@ -88,8 +86,8 @@ export interface Harness {
     opts?: ApprovalOptions,
   ): Promise<ToolCallOutcome>;
   listTools(): Promise<ListedTool[]>;
-  /** 真实 HTTP 服务（路由 /mcp 与 /files），返回指向它的客户端 */
-  startHttpServer(): Promise<{ origin: string; client: McpClient; close: () => Promise<void> }>;
+  /** 真实 HTTP 服务（POST /mcp），可注入 Bearer token；返回指向它的客户端 */
+  startHttpServer(opts?: { authToken?: string }): Promise<{ origin: string; client: McpClient; close: () => Promise<void> }>;
   /** 用同一个 home 再建一个 harness，模拟「服务重启后 resume」 */
   restart(): Promise<Harness>;
   cleanup(): Promise<void>;
@@ -213,11 +211,11 @@ export function createClient(send: Send): McpClient {
 }
 
 /** 通过真实 HTTP 调用服务（POST /mcp）。 */
-export function createHttpClient(origin: string): McpClient {
+export function createHttpClient(origin: string, extraHeaders: Record<string, string> = {}): McpClient {
   return createClient(async (body) => {
     const response = await fetch(`${origin}/mcp`, {
       method: 'POST',
-      headers: mcpHeaders(body),
+      headers: { ...mcpHeaders(body), ...extraHeaders },
       body: JSON.stringify(body),
     });
     return (await response.json()) as Record<string, unknown>;
@@ -247,11 +245,10 @@ export async function createHarness(
 
   const sessions = new SessionStore({ home });
   const skills = new SkillIndex({ globalSkillsDir });
-  const downloads = new TokenStore();
   const deps: Deps = {
     sessions,
     skills,
-    downloads,
+    auth: { source: 'none' },
     logger,
     approvals: createApprovalCodec({ enabled: opts.approvalsEnabled ?? true }),
     mcpManager: new McpManager({ connect: createMcpConnection }),
@@ -287,23 +284,28 @@ export async function createHarness(
     deps,
     sessions,
     skills,
-    downloads,
     handler,
     client,
     callTool: (name, args) => client.callTool(name, args),
     callToolApproving: (name, args, opts) => client.callToolApproving(name, args, opts),
     listTools: () => client.listTools(),
-    async startHttpServer() {
-      const server = createHttpServer(deps);
+    async startHttpServer(opts = {}) {
+      const serverDeps: Deps = opts.authToken
+        ? { ...deps, auth: { token: opts.authToken, source: 'env' } }
+        : deps;
+      const server = createHttpServer(serverDeps);
       await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
       const { port } = server.address() as AddressInfo;
       const origin = `http://127.0.0.1:${port}`;
       // 让 config 反映真实监听端口：fetch 在无法从请求推断对外地址时会回退到它
-      deps.config.port = port;
+      serverDeps.config.port = port;
 
       return {
         origin,
-        client: createHttpClient(origin),
+        client: createHttpClient(
+          origin,
+          opts.authToken ? { authorization: `Bearer ${opts.authToken}` } : {},
+        ),
         close: () => new Promise<void>((done) => server.close(() => done())),
       };
     },

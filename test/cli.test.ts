@@ -105,4 +105,14 @@ describe('runtime CLI arguments', () => {
     });
     expect(() => parseCliArgs(['logs', '--daemon'])).toThrow(/cannot be combined/i);
   });
+
+  it('supports auth inspection and rotation modes', async () => {
+    const { parseCliArgs } = await import('../src/index.js');
+
+    expect(parseCliArgs(['auth'])).toEqual({ mode: 'auth' });
+    expect(parseCliArgs(['auth', '--rotate'])).toEqual({ mode: 'auth', rotate: true });
+    expect(() => parseCliArgs(['auth', '--daemon'])).toThrow(/cannot be combined/i);
+    expect(() => parseCliArgs(['auth', '--port', '3000'])).toThrow(/cannot be combined/i);
+    expect(() => parseCliArgs(['--rotate'])).toThrow(/auth/i);
+  });
 });

@@ -1,6 +1,6 @@
 import { createMcpHandler, McpServer } from '@modelcontextprotocol/server';
 import type { ApprovalCodec } from './approval.js';
-import type { TokenStore } from './downloads.js';
+import type { AuthState } from './auth.js';
 import type { Logger } from './log.js';
 import type { McpConnection } from './mcp-client.js';
 import type { McpManager } from './mcp-manager.js';
@@ -24,7 +24,8 @@ const SERVER_INFO = { name: 'mcpx-lite', version: '0.1.0' };
 export interface Deps {
   sessions: SessionStore;
   skills: SkillIndex;
-  downloads: TokenStore;
+  /** /mcp 的 Bearer 鉴权；未配置 token 时不校验 */
+  auth: AuthState;
   logger: Logger;
   /** 进程级一次性 approval token 存储；所有按请求创建的 server 实例共享 */
   approvals: ApprovalCodec;
@@ -51,12 +52,7 @@ export function createTools(deps: Deps): ToolDef[] {
     createTrashTool(deps.approvals, deps.trashBackend),
     createEditTool(deps.approvals),
     createShellTool(deps.approvals),
-    createFetchTool({
-      tokens: deps.downloads,
-      logger: deps.logger,
-      config: deps.config,
-      approvals: deps.approvals,
-    }),
+    createFetchTool({ approvals: deps.approvals }),
   ];
 }
 
