@@ -8,11 +8,11 @@ export const APPROVAL_INPUT_FIELDS = {
     .string()
     .min(1)
     .optional()
-    .describe('危险操作审核卡片返回的一次性 token；仅在用户做出审核决定后原样回传'),
+    .describe('one-time token from the approval card; pass it back unchanged only after the user has decided'),
   approvalDecision: z
     .enum(['approve', 'cancel'])
     .optional()
-    .describe('用户在审核卡片中的选择：approve=确认执行，cancel=取消'),
+    .describe("the user's choice on the approval card: approve or cancel"),
 };
 
 export type ApprovalRisk = 'dangerous' | 'unknown';

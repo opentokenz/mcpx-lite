@@ -9,9 +9,9 @@ import { skillMetadata, type SkillIndex } from '../skills.js';
 const SKILLS_ACTIONS = ['list', 'get', 'reload'] as const;
 
 export const skillsSchema = z.object({
-  action: z.enum(SKILLS_ACTIONS).describe('list 列出元数据 / get 读取正文 / reload 重新扫描'),
-  sessionId: z.string().min(1).describe('session create 返回的会话 id；决定扫描项目 skill 的 workspace 目录'),
-  name: z.string().min(1).optional().describe('get 必填：skill 名字（list 返回的 name）'),
+  action: z.enum(SKILLS_ACTIONS).describe('list metadata / get one body / reload rescan'),
+  sessionId: z.string().min(1).describe('session id returned by session create; its workspace decides which project skills are scanned'),
+  name: z.string().min(1).optional().describe('required for get: skill name (the name returned by list)'),
 });
 
 export function createSkillsTool(deps: {

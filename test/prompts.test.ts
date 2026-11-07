@@ -27,26 +27,27 @@ afterEach(async () => {
 const writePrompts = (value: unknown) => writeFile(promptsPath, JSON.stringify(value), 'utf8');
 
 describe('createInstructions', () => {
-  it('默认提示词说明这是真实机器网关、workspace 不是边界、破坏性操作需确认', () => {
+  it('默认提示词说明这是真实机器网关、workspace 边界与危险操作确认', () => {
     const instructions = createInstructions(DEFAULT_PROMPTS, true);
 
     expect(instructions).toContain('mcpx-lite');
-    expect(instructions).toContain('不是沙箱');
-    expect(instructions).toContain('真实');
+    expect(instructions).toContain('not a sandbox');
+    expect(instructions).toContain('real machine');
     expect(instructions).toContain('workspace');
-    expect(instructions).toMatch(/向用户|用户确认/);
-    expect(instructions).toMatch(/删除|rm -rf|git/);
-    expect(instructions).toContain('工具调用前先简述意图');
-    expect(instructions).toContain('反馈有价值的发现');
+    expect(instructions).toMatch(/let the user (choose|decide)/);
+    expect(instructions).toMatch(/rm -rf|git/);
+    expect(instructions).toContain('State intent before acting');
+    expect(instructions).toMatch(/valuable findings/);
+    expect(instructions).toMatch(/user's language/);
     expect(instructions).toContain('approval_required');
   });
 
   it('关闭审批后换成 approvalsOff 段落，common 保持不变', () => {
     const instructions = createInstructions(DEFAULT_PROMPTS, false);
 
-    expect(instructions).toContain('审批已关闭');
-    expect(instructions).not.toMatch(/必须让用户选择|先向用户说明/);
-    expect(instructions).toContain('不是沙箱');
+    expect(instructions).toContain('Approvals are off');
+    expect(instructions).not.toMatch(/let the user (choose|decide)|explain to the user/);
+    expect(instructions).toContain('not a sandbox');
   });
 });
 

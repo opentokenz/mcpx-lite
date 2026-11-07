@@ -3,8 +3,8 @@ import { DEFAULT_PROMPTS } from '../prompts.js';
 import { defineTool, type ToolDef } from '../registry.js';
 
 export const reportSchema = z.object({
-  sessionId: z.string().min(1).describe('session create 返回的会话 id'),
-  message: z.string().min(1).describe('给用户的简短进度汇报；不要包含密码、令牌或其他敏感信息'),
+  sessionId: z.string().min(1).describe('session id returned by session create'),
+  message: z.string().min(1).describe('short progress note for the user, written in the language the user is using; never include passwords, tokens, or other secrets'),
 });
 
 export const createReportTool = (): ToolDef => defineTool({

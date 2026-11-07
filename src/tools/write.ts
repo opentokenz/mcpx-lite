@@ -13,9 +13,9 @@ import { defineTool, describePath, type ToolDef } from '../registry.js';
 import { isPathWithin, resolvePath } from '../session.js';
 
 export const writeSchema = z.object({
-  sessionId: z.string().min(1).describe('session create 返回的会话 id'),
-  path: z.string().min(1).describe('相对路径基于 session.workspace 解析；绝对路径直接使用；允许 ..'),
-  content: z.string().describe('要写入的完整文件内容（覆盖写，不是追加）'),
+  sessionId: z.string().min(1).describe('session id returned by session create'),
+  path: z.string().min(1).describe('relative paths resolve against session.workspace; absolute paths are used as-is; .. is allowed'),
+  content: z.string().describe('complete file content to write (whole-file overwrite, not append)'),
   ...APPROVAL_INPUT_FIELDS,
 });
 

@@ -166,9 +166,9 @@ describe.skipIf(process.platform === 'win32')('shell 工具（Bash）', () => {
   it('描述里包含风险与用户确认要求', async () => {
     const tool = (await h.listTools()).find((candidate) => candidate.name === 'shell');
 
-    expect(tool?.description).toMatch(/用户/);
-    expect(tool?.description).toMatch(/确认/);
-    expect(tool?.description).toMatch(/示例/);
+    expect(tool?.description).toMatch(/user/);
+    expect(tool?.description).toMatch(/confirm/);
+    expect(tool?.description).toMatch(/Examples/);
     expect(tool?.description).toMatch(/rm -rf|git/);
   });
 
@@ -191,8 +191,8 @@ describe.skipIf(process.platform === 'win32')('shell 风险门禁（审核卡片
         }),
       );
       const disabledSessionId = created['sessionId'] as string;
-      expect(created['instructions']).toContain('审批已关闭');
-      expect(created['instructions']).not.toMatch(/必须让用户选择|先向用户说明/);
+      expect(created['instructions']).toContain('Approvals are off');
+      expect(created['instructions']).not.toMatch(/let the user (choose|decide)|explain to the user/);
       const target = join(disabled.workspace, 'no-approval.txt');
 
       const outcome = await disabled.callTool('shell', {

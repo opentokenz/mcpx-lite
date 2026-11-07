@@ -7,18 +7,18 @@ import { defineTool, type ToolDef } from '../registry.js';
 import { isPathWithin, resolvePath } from '../session.js';
 
 const replacementSchema = z.object({
-  oldText: z.string().min(1).describe('要被替换的原文；每一步必须恰好匹配一次'),
-  newText: z.string().describe('替换后的内容；空串表示删除'),
+  oldText: z.string().min(1).describe('literal text to replace; must match exactly once at apply time'),
+  newText: z.string().describe('replacement text; empty string deletes the matched text'),
 });
 
 const fileEditSchema = z.object({
-  path: z.string().min(1).describe('相对路径基于 session.workspace 解析；绝对路径直接使用；允许 ..'),
-  replacements: z.array(replacementSchema).min(1).describe('按数组顺序应用的精确字面量替换'),
+  path: z.string().min(1).describe('relative paths resolve against session.workspace; absolute paths are used as-is; .. is allowed'),
+  replacements: z.array(replacementSchema).min(1).describe('ordered exact literal replacements'),
 });
 
 export const editSchema = z.object({
-  sessionId: z.string().min(1).describe('session create 返回的会话 id'),
-  edits: z.array(fileEditSchema).min(1).max(100).describe('要作为一个批次执行的文件编辑'),
+  sessionId: z.string().min(1).describe('session id returned by session create'),
+  edits: z.array(fileEditSchema).min(1).max(100).describe('file edits applied together as one batch'),
   ...APPROVAL_INPUT_FIELDS,
 });
 

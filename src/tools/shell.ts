@@ -17,15 +17,15 @@ const MAX_OUTPUT_CHARS = 100_000;
 const KILL_GRACE_MS = 5_000;
 
 export const shellSchema = z.object({
-  sessionId: z.string().min(1).describe('session create 返回的会话 id'),
-  command: z.string().min(1).describe('shell 命令，由 session 的 Shell Runtime 执行，默认工作目录是 session.workspace'),
+  sessionId: z.string().min(1).describe('session id returned by session create'),
+  command: z.string().min(1).describe('shell command to run; the default working directory is session.workspace'),
   timeout: z
     .number()
     .int()
     .min(1)
     .max(600_000)
     .default(120_000)
-    .describe('超时毫秒数，默认 120000；超时后杀掉整个进程树'),
+    .describe('timeout in milliseconds, default 120000; on timeout the whole process tree is killed'),
   ...APPROVAL_INPUT_FIELDS,
 });
 

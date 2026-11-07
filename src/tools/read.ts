@@ -11,10 +11,10 @@ const MAX_CHARS = 100_000;
 const SNIFF_BYTES = 8192;
 
 export const readSchema = z.object({
-  sessionId: z.string().min(1).describe('session create 返回的会话 id'),
-  path: z.string().min(1).describe('相对路径基于 session.workspace 解析；绝对路径直接使用；允许 ..'),
-  offset: z.number().int().min(0).default(0).describe('起始行号（0 基），默认 0'),
-  limit: z.number().int().min(1).max(2000).default(200).describe('最多返回行数，默认 200'),
+  sessionId: z.string().min(1).describe('session id returned by session create'),
+  path: z.string().min(1).describe('relative paths resolve against session.workspace; absolute paths are used as-is; .. is allowed'),
+  offset: z.number().int().min(0).default(0).describe('starting line number (0-based), default 0'),
+  limit: z.number().int().min(1).max(2000).default(200).describe('max lines to return, 1-2000, default 200'),
 });
 
 export const readTool = defineTool({

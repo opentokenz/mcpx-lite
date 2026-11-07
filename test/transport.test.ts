@@ -40,7 +40,7 @@ describe('tools/list', () => {
     expect(names).toHaveLength(10);
 
     for (const tool of tools) {
-      expect(tool.description).toMatch(/示例/);
+      expect(tool.description).toMatch(/Examples/);
       expect(tool.description).not.toContain('goal / reason');
       expect(tool.description).not.toContain('"goal"');
       expect(tool.description).not.toContain('"reason"');
@@ -113,11 +113,11 @@ describe('tools/list', () => {
   it('session close 的工具描述明确它只停用逻辑句柄且可以 resume，不删除数据或结束进程', async () => {
     const session = (await h.listTools()).find((tool) => tool.name === 'session');
 
-    expect(session?.description).toMatch(/close.*逻辑.*句柄/s);
-    expect(session?.description).toMatch(/不会删除.*文件/s);
-    expect(session?.description).toMatch(/不会删除.*history/s);
-    expect(session?.description).toMatch(/不会.*进程/s);
-    expect(session?.description).toMatch(/resume.*恢复/s);
+    expect(session?.description).toMatch(/close.*logical session handle/s);
+    expect(session?.description).toMatch(/deletes nothing.*no files/s);
+    expect(session?.description).toMatch(/deletes nothing.*no history/s);
+    expect(session?.description).toMatch(/kills no processes/);
+    expect(session?.description).toMatch(/can be resumed/);
   });
 });
 
@@ -134,9 +134,9 @@ describe('session 工具', () => {
     expect(JSON.stringify(created)).not.toContain('# Alpha 正文');
 
     const instructions = created['instructions'] as string;
-    expect(instructions).toContain('不是沙箱');
+    expect(instructions).toContain('not a sandbox');
     expect(instructions).toContain('workspace');
-    expect(instructions).toMatch(/用户/);
+    expect(instructions).toMatch(/user/);
 
     const stored = JSON.parse(
       await (await import('node:fs/promises')).readFile(
@@ -201,7 +201,7 @@ describe('session 工具', () => {
 
     expect(resumed['workspace']).toBe(h.workspace);
     expect(resumed['skills']).toEqual([{ name: 'beta', description: '项目 beta', source: 'project' }]);
-    expect(resumed['instructions']).toContain('不是沙箱');
+    expect(resumed['instructions']).toContain('not a sandbox');
   });
 
   it('未知 sessionId 被拒绝，不静默新建会话', async () => {

@@ -15,8 +15,8 @@ import { defineTool, describePath } from '../registry.js';
 import { isPathWithin, resolvePath } from '../session.js';
 
 export const fetchSchema = z.object({
-  sessionId: z.string().min(1).describe('session create 返回的会话 id'),
-  path: z.string().min(1).describe('相对路径基于 session.workspace 解析；绝对路径直接使用；允许 ..'),
+  sessionId: z.string().min(1).describe('session id returned by session create'),
+  path: z.string().min(1).describe('relative paths resolve against session.workspace; absolute paths are used as-is; .. is allowed'),
   ...APPROVAL_INPUT_FIELDS,
 }).strict();
 

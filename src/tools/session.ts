@@ -9,9 +9,9 @@ import { skillMetadata, type SkillIndex } from '../skills.js';
 const SESSION_ACTIONS = ['create', 'resume', 'get', 'list', 'close'] as const;
 
 export const sessionSchema = z.object({
-  action: z.enum(SESSION_ACTIONS).describe('create 新建 / resume 恢复 / get 查看 / list 列出 / close 释放'),
-  workspace: z.string().min(1).optional().describe('create 必填：项目锚点目录（必须已存在）'),
-  sessionId: z.string().min(1).optional().describe('resume / get / close 必填：形如 ses_xxxxxxxxxxxx'),
+  action: z.enum(SESSION_ACTIONS).describe('create / resume / get / list / close'),
+  workspace: z.string().min(1).optional().describe('required for create: project anchor directory (must already exist)'),
+  sessionId: z.string().min(1).optional().describe('required for resume / get / close; shaped like ses_xxxxxxxxxxxx'),
 });
 
 export function createSessionTool(deps: {

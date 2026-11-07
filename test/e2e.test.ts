@@ -254,8 +254,8 @@ describe('真实 HTTP 端到端', () => {
     const connection = await createMcpConnection(downstream);
 
     try {
-      expect(connection.info().instructions).toContain('审批已关闭');
-      expect(connection.info().instructions).not.toMatch(/必须让用户选择|先向用户说明/);
+      expect(connection.info().instructions).toContain('Approvals are off');
+      expect(connection.info().instructions).not.toMatch(/let the user (choose|decide)|explain to the user/);
     } finally {
       await connection.close();
     }
@@ -270,7 +270,7 @@ describe('真实 HTTP 端到端', () => {
       ['shell', 'fetch', 'edit', 'mcp_tool', 'read', 'report', 'session', 'skills', 'trash', 'write'].sort(),
     );
     for (const tool of tools) {
-      expect(tool.description).toMatch(/示例/);
+      expect(tool.description).toMatch(/Examples/);
       expect(tool.description).not.toContain('goal / reason');
       expect(tool.inputSchema.properties).not.toHaveProperty('goal');
       expect(tool.inputSchema.properties).not.toHaveProperty('reason');
@@ -310,7 +310,7 @@ describe('真实 HTTP 端到端', () => {
       }),
     );
     const sessionId = created['sessionId'] as string;
-    expect(created['instructions']).toContain('不是沙箱');
+    expect(created['instructions']).toContain('not a sandbox');
 
     expectOk(
       await client.callTool('write', {

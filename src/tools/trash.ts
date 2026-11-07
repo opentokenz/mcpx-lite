@@ -8,8 +8,8 @@ import { isPathWithin, resolvePath } from '../session.js';
 import type { TrashBackend } from '../trash.js';
 
 export const trashSchema = z.object({
-  sessionId: z.string().min(1).describe('session create 返回的会话 id'),
-  paths: z.array(z.string().min(1)).min(1).max(100).describe('要移动到系统回收站的文件/目录路径'),
+  sessionId: z.string().min(1).describe('session id returned by session create'),
+  paths: z.array(z.string().min(1)).min(1).max(100).describe('paths of files/directories to move to the system trash'),
   ...APPROVAL_INPUT_FIELDS,
 });
 

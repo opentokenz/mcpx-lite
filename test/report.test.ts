@@ -21,7 +21,7 @@ describe('report tool', () => {
     const tools = await h.listTools();
     const reportTool = tools.find((tool) => tool.name === 'report');
     expect(reportTool).toBeDefined();
-    expect(reportTool?.description).toContain('60 秒');
+    expect(reportTool?.description).toContain('60 seconds');
     const input = reportTool?.inputSchema.properties as Record<string, unknown>;
     expect(input).toHaveProperty('message');
     expect(JSON.stringify(input)).not.toContain('goal');
