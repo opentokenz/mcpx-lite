@@ -87,13 +87,34 @@ describe('观测日志记录', () => {
     }
   });
 
+  it('logs 只在带 goal/reason 的记录前插空行', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'mcpx-lite-observation-'));
+
+    try {
+      const record = createObservationRecorder(home);
+      record(card());
+      record(card({ id: 2, tool: 'read', target: 'b.ts', fields: { session: 'ses_2', goal: '读文件', result: '1 line' } }));
+
+      const out: string[] = [];
+      await runLogsCommand({ home, out: (chunk) => void out.push(chunk), isTty: false });
+      const text = stripAnsi(out.join(''));
+
+      expect(text.startsWith('• Skills  list')).toBe(true);
+      const auditIndex = text.indexOf('goal 读文件');
+      expect(auditIndex).toBeGreaterThan(2);
+      expect(text.slice(auditIndex - 4, auditIndex - 2)).toBe('\n\n');
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   it('logs 渲染保留卡片配色，并在标题行标注 workspace', () => {
     const lines = renderToolEntry(card(), { colors: true, showWorkspace: true, columns: 120 });
     const plain = lines.map(stripAnsi);
 
-    expect(plain[1]).toContain('• Skills  list');
-    expect(plain[1]).toContain('/repo/a');
-    expect(lines[1]).toContain('\u001b[');
+    expect(plain[0]).toContain('• Skills  list');
+    expect(plain[0]).toContain('/repo/a');
+    expect(lines[0]).toContain('\u001b[');
   });
 
   it('logs 命令按 workspace 过滤，并按终端能力着色', async () => {
@@ -114,6 +135,7 @@ describe('观测日志记录', () => {
       await runLogsCommand({ home, out: (chunk) => void all.push(chunk), isTty: true });
       expect(stripAnsi(all.join(''))).toContain(workspaceA);
       expect(stripAnsi(all.join(''))).toContain(resolvedB);
+      expect(all.join('')).not.toContain('\n\n');
       expect(all.join('')).toContain('\u001b[');
 
       const onlyB: string[] = [];

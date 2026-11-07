@@ -51,6 +51,8 @@ describe('createGatewayInstructions', () => {
     expect(instructions).toContain('workspace');
     expect(instructions).toMatch(/向用户|用户确认/);
     expect(instructions).toMatch(/删除|rm -rf|git/);
+    expect(instructions).toContain('工具调用前先简述意图');
+    expect(instructions).toContain('反馈有价值的发现');
   });
 });
 

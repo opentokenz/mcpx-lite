@@ -56,6 +56,8 @@ pnpm start -- --stop
 | 普通日志 | 启动、HTTP 请求、工具错误等事件行 | stderr | 纯文本 |
 | 观测日志 | 工具调用卡片：目标、结果、耗时、审批 | stdout | 仅在 TTY 着色 |
 
+单条 stdout / stderr 预览最多保留 12 行且不超过 800 字符，超出时在末尾标注省略行数或字符数。
+
 ```bash
 pnpm start 2>/dev/null   # 只看观测卡片
 pnpm start >/dev/null    # 只看普通日志

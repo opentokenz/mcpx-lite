@@ -261,7 +261,7 @@ describe('skills 工具', () => {
 });
 
 describe('schema 与隔离', () => {
-  it('sessionId 仍必填；省略 goal / reason 仍可执行并以空值写入审计 history', async () => {
+  it('sessionId 仍必填；省略 goal / reason 仍可执行，history 不写空字段', async () => {
     const created = await createSession();
     const sessionId = created['sessionId'] as string;
 
@@ -273,13 +273,11 @@ describe('schema 与隔离', () => {
 
     const session = expectOk(await h.callTool('session', { action: 'get', sessionId, goal: 'g', reason: 'r' }));
     expect(session['history']).toHaveLength(1);
-    expect((session['history'] as Record<string, unknown>[])[0]).toMatchObject({
-      tool: 'skills',
-      action: 'list',
-      goal: '',
-      reason: '',
-      ok: true,
-    });
+
+    const entry = (session['history'] as Record<string, unknown>[])[0]!;
+    expect(entry).toMatchObject({ tool: 'skills', action: 'list', ok: true });
+    expect(entry).not.toHaveProperty('goal');
+    expect(entry).not.toHaveProperty('reason');
   });
 
   it('不同 session 的 workspace 与 history 互不串台', async () => {

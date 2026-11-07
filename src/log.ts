@@ -55,6 +55,7 @@ export interface LoggerOptions {
 
 const MAX_VALUE_LENGTH = 400;
 const STDOUT_PREVIEW_LENGTH = 800;
+const OUTPUT_PREVIEW_LINES = 12;
 const MIN_WIDTH = 40;
 const MAX_WIDTH = 160;
 const DEFAULT_WIDTH = 100;
@@ -240,11 +241,23 @@ function segmentLines(segments: string[], columns: number, colors: boolean): str
 function auditLines(entry: ToolLogEntry, columns: number, colors: boolean): string[] {
   const fields = entry.fields ?? {};
   const segments: string[] = [];
-  for (const key of ['goal', 'reason', 'session']) {
+  for (const key of ['goal', 'reason']) {
     const value = fieldText(fields[key]);
     if (value) segments.push(`${paint(key, { dim: true }, colors)} ${value}`);
   }
+
+  // 没有 goal / reason 时整行审计头省略，不为只有 session 的空信息单独占一行
+  if (segments.length > 0) {
+    const session = fieldText(fields['session']);
+    if (session) segments.push(`${paint('session', { dim: true }, colors)} ${session}`);
+  }
   return segmentLines(segments, columns, colors);
+}
+
+/** 审计头是否非空：只有 session 不算，避免每次调用都打一行无信息量的话。 */
+export function hasAuditInfo(entry: ToolLogEntry): boolean {
+  const fields = entry.fields ?? {};
+  return Boolean(fieldText(fields['goal']) || fieldText(fields['reason']));
 }
 
 function detailLines(entry: ToolLogEntry, columns: number, colors: boolean): string[] {
@@ -275,12 +288,20 @@ function outputLines(entry: ToolLogEntry, columns: number, colors: boolean): str
     const truncated = clean.length > STDOUT_PREVIEW_LENGTH;
     const preview = truncated ? clean.slice(0, STDOUT_PREVIEW_LENGTH) : clean;
     const wrapped = wrapToWidth(preview, Math.max(8, columns - 4));
+    const shown = wrapped.slice(0, OUTPUT_PREVIEW_LINES);
     const connector = paint(key === 'stderr' ? '!' : '└', { dim: true }, colors);
 
-    lines.push(`  ${connector} ${paint(wrapped[0] ?? '', style, colors)}`);
-    for (const line of wrapped.slice(1)) lines.push(`    ${paint(line, style, colors)}`);
-    if (truncated) {
-      lines.push(`    ${paint(`… (+${clean.length - STDOUT_PREVIEW_LENGTH} chars)`, { dim: true }, colors)}`);
+    lines.push(`  ${connector} ${paint(shown[0] ?? '', style, colors)}`);
+    for (const line of shown.slice(1)) lines.push(`    ${paint(line, style, colors)}`);
+
+    // 短行输出即使未超字符上限也会展开成几百行，所以行数也要单独截断
+    const omittedLines = wrapped.length - OUTPUT_PREVIEW_LINES;
+    const omittedChars = clean.length - STDOUT_PREVIEW_LENGTH;
+    if (omittedLines > 0) {
+      const tail = truncated ? `（另有 ${omittedChars} 字符未展开）` : '';
+      lines.push(`    ${paint(`… 共 ${wrapped.length} 行，省略 ${omittedLines} 行${tail}`, { dim: true }, colors)}`);
+    } else if (truncated) {
+      lines.push(`    ${paint(`… 省略 ${omittedChars} 字符`, { dim: true }, colors)}`);
     }
   }
 
@@ -372,11 +393,10 @@ export function createLogger(opts: LoggerOptions = {}): Logger {
   const pendingCalls = new Map<number, ToolLogEntry>();
   let needsSeparator = false;
 
-  const beginBlock = (): void => {
-    if (needsSeparator) {
-      observationSink('\n');
-      needsSeparator = false;
-    }
+  const beginBlock = (separate = true): void => {
+    if (!separate || !needsSeparator) return;
+    observationSink('\n');
+    needsSeparator = false;
   };
 
   return {
@@ -390,7 +410,7 @@ export function createLogger(opts: LoggerOptions = {}): Logger {
       if (phase === 'call') {
         pendingCalls.set(entry.id, entry);
         if (observationLevel === 'debug') {
-          beginBlock();
+          beginBlock(hasAuditInfo(entry));
           for (const line of [
             ...auditLines(entry, columns, colors),
             titleLine(entry, columns, colors),
@@ -413,7 +433,7 @@ export function createLogger(opts: LoggerOptions = {}): Logger {
 
       const hadPendingCall = pendingCalls.delete(entry.id);
       const includeHeader = observationLevel !== 'debug' || !hadPendingCall;
-      beginBlock();
+      beginBlock(includeHeader && hasAuditInfo(entry));
       for (const line of renderBlock(entry, phase, columns, colors, includeHeader)) observationSink(`${line}\n`);
       needsSeparator = true;
     },

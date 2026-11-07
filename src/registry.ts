@@ -230,11 +230,14 @@ async function recordHistory(opts: {
   const sessionId = typeof opts.args['sessionId'] === 'string' ? opts.args['sessionId'] : undefined;
   if (!sessionId) return;
 
+  const goal = typeof opts.args['goal'] === 'string' && opts.args['goal'] ? opts.args['goal'] : undefined;
+  const reason = typeof opts.args['reason'] === 'string' && opts.args['reason'] ? opts.args['reason'] : undefined;
+
   const entry: HistoryEntry = {
     at: new Date().toISOString(),
     tool: opts.tool.name,
-    goal: typeof opts.args['goal'] === 'string' ? opts.args['goal'] : '',
-    reason: typeof opts.args['reason'] === 'string' ? opts.args['reason'] : '',
+    ...(goal ? { goal } : {}),
+    ...(reason ? { reason } : {}),
     target: opts.info.target,
     ok: opts.ok,
     ...(opts.summary ? { summary: opts.summary } : {}),

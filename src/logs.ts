@@ -1,5 +1,5 @@
 import { realpath } from 'node:fs/promises';
-import { renderToolEntry, resolveColorMode } from './log.js';
+import { hasAuditInfo, renderToolEntry, resolveColorMode } from './log.js';
 import { followObservationRecords, readObservationRecords, type ObservationRecord } from './observation.js';
 
 export interface LogsCommandOptions {
@@ -18,9 +18,13 @@ export async function runLogsCommand(opts: LogsCommandOptions): Promise<void> {
   const out = opts.out ?? ((chunk: string) => void process.stdout.write(chunk));
   const colors = resolveColorMode(process.env, opts.isTty ?? process.stdout.isTTY === true);
   const workspace = opts.workspace === undefined ? undefined : await resolveWorkspaceFilter(opts.workspace);
+  let needsSeparator = false;
 
   const render = (record: ObservationRecord): void => {
-    out(`${renderToolEntry(record, { colors, showWorkspace: true }).join('\n')}\n\n`);
+    // 与终端一致：只有带 goal/reason 的卡片之间插空行
+    if (needsSeparator && hasAuditInfo(record)) out('\n');
+    out(`${renderToolEntry(record, { colors, showWorkspace: true }).join('\n')}\n`);
+    needsSeparator = true;
   };
 
   if (!opts.follow) {

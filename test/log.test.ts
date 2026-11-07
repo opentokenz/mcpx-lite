@@ -153,10 +153,21 @@ describe('工具 transcript', () => {
     sink.logger.tool(shellCard({ fields: { result: 'exit 0 · stderr 0 chars', stdout: 'z'.repeat(900) } }));
 
     const text = sink.plain.join('\n');
-    expect(text).toContain('… (+100 chars)');
+    expect(text).toContain('… 省略 100 字符');
     expect(text.split('z').length - 1).toBe(800);
     expect(sink.lines.some((line) => line.includes('\u001b[2m'))).toBe(true);
     expectWithinWidth(sink.lines, WIDTH);
+  });
+
+  it('stdout 超过 12 行时按行截断，并标注总行数与省略行数', () => {
+    const sink = collector('debug');
+    sink.logger.tool(
+      shellCard({ fields: { result: 'exit 0', stdout: 'x\n'.repeat(400) } }),
+    );
+
+    const text = sink.plain.join('\n');
+    expect(sink.plain.filter((line) => line.endsWith('x'))).toHaveLength(12);
+    expect(text).toContain('… 共 400 行，省略 388 行');
   });
 
   it('stdout / stderr 不把终端控制序列透传到日志', () => {
@@ -205,11 +216,18 @@ describe('工具 transcript', () => {
   it('不同工具调用块之间保留一个空行作为分割', () => {
     const sink = collector('debug');
     sink.logger.tool(shellCard({ id: 1 }));
-    sink.logger.tool({ id: 2, tool: 'shell', phase: 'call', target: 'pwd' });
+    sink.logger.tool({
+      id: 2,
+      tool: 'shell',
+      phase: 'call',
+      target: 'pwd',
+      fields: { session: 'ses_1', goal: '再验证一次', reason: '确认分块渲染' },
+    });
 
     const secondTitle = sink.plain.findIndex((line) => line === '• Ran  pwd');
-    expect(secondTitle).toBeGreaterThan(0);
-    expect(sink.plain[secondTitle - 1]).toBe('');
+    expect(secondTitle).toBeGreaterThan(1);
+    expect(sink.plain[secondTitle - 1]).toContain('goal 再验证一次');
+    expect(sink.plain[secondTitle - 2]).toBe('');
   });
 
   it('MCP 工具参数放在工具标题下方', () => {
@@ -250,7 +268,7 @@ describe('工具 transcript', () => {
       workspace,
       fields: { session: 'ses_1', result: '1/1 lines' },
     });
-    expect(inside.plain[1]).toBe(`• Read  ${join('src', 'log.ts')}`);
+    expect(inside.plain[0]).toBe(`• Read  ${join('src', 'log.ts')}`);
 
     const outside = collector('debug');
     outside.logger.tool({
@@ -261,10 +279,29 @@ describe('工具 transcript', () => {
       workspace,
       fields: { session: 'ses_1', result: '1/1 lines' },
     });
-    expect(outside.plain[1]).toBe(`• Read  ${outsidePath}`);
+    expect(outside.plain[0]).toBe(`• Read  ${outsidePath}`);
   });
 
-  it('session / goal / reason 始终展示，超宽时按字段行换行', () => {
+  it('没有 goal / reason 时省略 session 审计行，卡片之间不留空行', () => {
+    const debug = collector('debug');
+    debug.logger.tool({ id: 1, tool: 'shell', phase: 'call', target: 'pwd', fields: { session: 'ses_1' } });
+    debug.logger.tool(shellCard({ id: 1, fields: { session: 'ses_1', result: 'exit 0' } }));
+    debug.logger.tool({ id: 2, tool: 'read', phase: 'call', target: 'a.ts', fields: { session: 'ses_1' } });
+    debug.logger.tool(shellCard({ id: 2, tool: 'read', fields: { session: 'ses_1', result: '1/1 lines' } }));
+
+    expect(debug.plain[0]).toBe('• Ran  pwd');
+    expect(debug.plain.join('\n')).not.toContain('session ses_1');
+    expect(debug.plain).not.toContain('');
+
+    const info = collector('info');
+    info.logger.tool(shellCard({ id: 1, fields: { session: 'ses_1', result: 'exit 0' } }));
+    info.logger.tool(shellCard({ id: 2, tool: 'read', fields: { session: 'ses_1', result: '1/1 lines' } }));
+
+    expect(info.plain.join('\n')).not.toContain('session ses_1');
+    expect(info.plain).not.toContain('');
+  });
+
+  it('goal / reason / session 同行展示，超宽时按字段行换行', () => {
     const sink = collector('debug', { columns: 72 });
     sink.logger.tool(
       shellCard({
@@ -430,7 +467,7 @@ describe('事件行', () => {
 
   it('event 字段里的长值截断，敏感正文由调用方先转成摘要', () => {
     const sink = collector('info');
-    sink.logger.event('download-mint', { file: 'x'.repeat(500) });
+    sink.logger.event('tool-event', { file: 'x'.repeat(500) });
 
     expect(sink.eventLines[0]).toContain(`"${'x'.repeat(400)}…"`);
   });

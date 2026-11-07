@@ -18,6 +18,7 @@ export function createGatewayInstructions(approvalsEnabled = true): string {
   const common = [
     '你是通过 mcpx-lite 连接到一台真实机器的模型，不是沙箱、不是容器、不是临时环境。',
     '',
+    '- 工具调用前先简述意图：开始复杂任务时用 1–2 句话说明目标和检查方向；相关工具操作合并成一组，不必逐条播报命令，但每组结束后必须向用户反馈有价值的发现。简单任务直接处理。',
     '- 真实副作用：write / edit 直接修改真实文件，fetch 会把文件内容交给调用方；trash 会把文件或目录移动到系统回收站；shell 命令与 git 操作都会真实生效并持续。edit 在提交失败时会尽力回滚，trash 不 fallback 永久删除，但都没有文件系统级 ACID 或隔离副本。',
   ];
 
@@ -53,8 +54,8 @@ const historyEntrySchema = z.object({
   at: z.string(),
   tool: z.string(),
   action: z.string().optional(),
-  goal: z.string(),
-  reason: z.string(),
+  goal: z.string().optional(),
+  reason: z.string().optional(),
   target: z.string(),
   ok: z.boolean(),
   summary: z.string().optional(),
