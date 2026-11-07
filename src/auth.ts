@@ -1,5 +1,5 @@
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { createHash, timingSafeEqual } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 export const AUTH_ENV = 'MCPX_LITE_AUTH_TOKEN';
@@ -13,10 +13,6 @@ export type AuthSource = 'env' | 'file' | 'none';
 export interface AuthState {
   token?: string;
   source: AuthSource;
-}
-
-export function generateToken(): string {
-  return `mcp_${randomBytes(32).toString('base64url')}`;
 }
 
 function assertToken(value: unknown, origin: string): string {
@@ -59,20 +55,6 @@ export async function loadAuthToken(opts: { env: NodeJS.ProcessEnv; home: string
     token: assertToken((value as { token: unknown }).token, `Invalid auth file ${path}: token`),
     source: 'file',
   };
-}
-
-/** 生成并持久化 token（0600）。先写临时文件再 rename，避免半截写入留下损坏的 auth.json。 */
-export async function writeAuthToken(
-  home: string,
-  token = generateToken(),
-): Promise<{ token: string; path: string }> {
-  const path = join(home, AUTH_FILE);
-  const tmp = `${path}.tmp`;
-  await mkdir(home, { recursive: true });
-  await writeFile(tmp, `${JSON.stringify({ token })}\n`, { encoding: 'utf8', mode: 0o600 });
-  await chmod(tmp, 0o600);
-  await rename(tmp, path);
-  return { token, path };
 }
 
 /**

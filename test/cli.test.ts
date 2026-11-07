@@ -106,13 +106,31 @@ describe('runtime CLI arguments', () => {
     expect(() => parseCliArgs(['logs', '--daemon'])).toThrow(/cannot be combined/i);
   });
 
-  it('supports auth inspection and rotation modes', async () => {
+  it('supports --no-auth and no longer accepts --rotate', async () => {
     const { parseCliArgs } = await import('../src/index.js');
 
-    expect(parseCliArgs(['auth'])).toEqual({ mode: 'auth' });
-    expect(parseCliArgs(['auth', '--rotate'])).toEqual({ mode: 'auth', rotate: true });
-    expect(() => parseCliArgs(['auth', '--daemon'])).toThrow(/cannot be combined/i);
-    expect(() => parseCliArgs(['auth', '--port', '3000'])).toThrow(/cannot be combined/i);
-    expect(() => parseCliArgs(['--rotate'])).toThrow(/auth/i);
+    expect(parseCliArgs(['--no-auth'])).toEqual({ mode: 'foreground', noAuth: true });
+    expect(parseCliArgs(['-d', '--no-auth'])).toEqual({ mode: 'daemon', noAuth: true });
+    expect(() => parseCliArgs(['auth', '--no-auth'])).toThrow(/cannot be combined/i);
+    expect(() => parseCliArgs(['logs', '--no-auth'])).toThrow(/cannot be combined/i);
+    expect(() => parseCliArgs(['--stop', '--no-auth'])).toThrow(/cannot be combined/i);
+    expect(() => parseCliArgs(['--rotate'])).toThrow(/unknown argument/i);
+  });
+
+  it('supports --help / -h and ignores other arguments', async () => {
+    const { parseCliArgs } = await import('../src/index.js');
+
+    expect(parseCliArgs(['--help'])).toEqual({ mode: 'help' });
+    expect(parseCliArgs(['-h'])).toEqual({ mode: 'help' });
+    expect(parseCliArgs(['--daemon', '--help'])).toEqual({ mode: 'help' });
+    expect(parseCliArgs(['--help', '--unknown'])).toEqual({ mode: 'help' });
+  });
+
+  it('accepts the -- separator forwarded by pnpm', async () => {
+    const { parseCliArgs } = await import('../src/index.js');
+
+    expect(parseCliArgs(['--', '--help'])).toEqual({ mode: 'help' });
+    expect(parseCliArgs(['--', '--stop'])).toEqual({ mode: 'stop' });
+    expect(parseCliArgs(['--', 'logs', '-w', '/tmp/ws'])).toEqual({ mode: 'logs', workspace: '/tmp/ws' });
   });
 });

@@ -43,13 +43,13 @@ Windows 使用系统自带 Windows PowerShell 5.1，macOS/Linux 保留 Bash；Wi
 
 ### 决策
 
-`/mcp` 使用静态 Bearer token 鉴权（opt-in），token 来自 `MCPX_LITE_AUTH_TOKEN` 或 `~/.mcpx-lite/auth.json`，启动时读取一次；删除 `/files/:token` 下载入口，`fetch` 只以 base64 内联交付，不设大小上限。
+`/mcp` 使用静态 Bearer token 鉴权（opt-in），token 来自 `MCPX_LITE_AUTH_TOKEN` 或 `~/.mcpx-lite/auth.json`，启动时读取一次；可用 `--no-auth` 显式跳过鉴权；删除 `/files/:token` 下载入口，`fetch` 只以 base64 内联交付，不设大小上限。
 
 ### 约束
 
 - 只接受 `Authorization: Bearer <token>`，不接受 query string 凭证；未通过返回 401 + `WWW-Authenticate: Bearer`。
 - 未配置 token 时不鉴权；绑定非回环地址只打印警告，不阻止启动。
-- `auth.json` 内容非法时拒绝启动；token 轮换后需重启生效。
+- `auth.json` 内容非法时拒绝启动；`--no-auth` 可显式跳过鉴权（即使已配置 token）。
 - 不实现 OAuth 2.1 授权服务器、Protected Resource Metadata、动态客户端注册与 scope。
 - 日志与工具描述不得输出 token。
 - workspace 外 `fetch` 仍需审批；审批绑定只包含 `path`。

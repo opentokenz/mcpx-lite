@@ -169,9 +169,12 @@ describe('source runtime entry', () => {
     }
   });
 
-  it('auth --rotate 写入 auth.json，auth 打印 token 来源', async () => {
+  it('auth 打印 token 来源与 token', async () => {
     const temp = await mkdtemp(join(tmpdir(), 'mcpx-lite-auth-cli-'));
     const home = join(temp, 'home');
+    await mkdir(home, { recursive: true });
+    const token = `mcp_${'c'.repeat(43)}`;
+    await writeFile(join(home, 'auth.json'), JSON.stringify({ token }), { mode: 0o600 });
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       MCPX_LITE_HOME: home,
@@ -181,18 +184,51 @@ describe('source runtime entry', () => {
     delete env['MCPX_LITE_AUTH_TOKEN'];
 
     try {
-      const rotated = await runCli(['auth', '--rotate'], env);
-      expect(rotated.code).toBe(0);
-      expect(rotated.stdout).toContain(join(home, 'auth.json'));
-
-      const written = JSON.parse(await readFile(join(home, 'auth.json'), 'utf8')) as { token: string };
-      expect(written.token).toMatch(/^mcp_[A-Za-z0-9_-]{43}$/);
-
       const shown = await runCli(['auth'], env);
       expect(shown.code).toBe(0);
-      expect(shown.stdout).toContain(written.token);
+      expect(shown.stdout).toContain(token);
       expect(shown.stdout).toContain('auth.json');
     } finally {
+      await rm(temp, { recursive: true, force: true });
+    }
+  });
+
+  it('--no-auth 在已配置 token 时仍无鉴权启动', async () => {
+    const temp = await mkdtemp(join(tmpdir(), 'mcpx-lite-no-auth-'));
+    const home = join(temp, 'home');
+    await mkdir(home, { recursive: true });
+    await writeFile(join(home, 'auth.json'), JSON.stringify({ token: `mcp_${'d'.repeat(43)}` }), {
+      mode: 0o600,
+    });
+    const port = await availablePort();
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      MCPX_LITE_HOME: home,
+      MCPX_LITE_GLOBAL_SKILLS: join(temp, 'skills'),
+      MCPX_LITE_LOG: 'info',
+    };
+    delete env['MCPX_LITE_AUTH_TOKEN'];
+    let activePid: number | undefined;
+
+    try {
+      const started = await runCli(['--daemon', '--no-auth', '--port', String(port)], env);
+      expect(started.code).toBe(0);
+      const state = await readRuntimeState(home);
+      activePid = state.pid;
+      await waitForEndpoint(port);
+
+      // 已配置 token，但 --no-auth 应跳过校验
+      const client = createHttpClient(`http://127.0.0.1:${port}`);
+      expect(await client.listTools()).toHaveLength(9);
+
+      const log = await readFile(join(home, 'daemon.log'), 'utf8');
+      expect(log).toContain('auth-disabled');
+
+      const stopped = await runCli(['--stop'], env);
+      expect(stopped.code).toBe(0);
+      activePid = undefined;
+    } finally {
+      if (activePid && isProcessAlive(activePid)) process.kill(activePid, 'SIGTERM');
       await rm(temp, { recursive: true, force: true });
     }
   });
@@ -216,6 +252,17 @@ describe('source runtime entry', () => {
       expect(result.stderr).toContain('auth.json');
     } finally {
       await rm(temp, { recursive: true, force: true });
+    }
+  });
+
+  it('--help 打印用法并退出，不启动服务', async () => {
+    for (const args of [['--help'], ['--', '--help']]) {
+      const result = await runCli(args, { ...process.env });
+
+      expect(result.code, args.join(' ')).toBe(0);
+      expect(result.stdout).toContain('用法');
+      expect(result.stdout).toContain('mcpx-lite auth');
+      expect(result.stderr).toBe('');
     }
   });
 

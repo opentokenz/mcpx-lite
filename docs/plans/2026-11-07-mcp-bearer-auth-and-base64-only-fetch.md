@@ -1,5 +1,7 @@
 # /mcp Bearer 鉴权与 base64-only 文件交付
 
+> 后续调整（2026-11-07）：按用户要求移除 `auth --rotate`（AC-8 作废），新增 `--no-auth` 显式跳过鉴权；其余决策与验收不变。
+
 ## Goal
 
 在 `POST /mcp` 上增加 MCP 规范风格的静态 Bearer 鉴权，并移除 `GET /files/:token` 下载链接机制，让 `fetch` 只以内联 base64 交付文件。

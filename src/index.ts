@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { localhostHostValidation, localhostOriginValidation, toNodeHandler } from '@modelcontextprotocol/node';
 import { createApprovalCodec } from './approval.js';
-import { checkBearer, AUTH_ENV, AUTH_FILE, loadAuthToken, writeAuthToken, type AuthState } from './auth.js';
+import { checkBearer, AUTH_ENV, AUTH_FILE, loadAuthToken, type AuthState } from './auth.js';
 import { createLogger, resolveLogLevel, type Logger, type LogLevel } from './log.js';
 import { runLogsCommand } from './logs.js';
 import { createObservationRecorder } from './observation.js';
@@ -27,7 +27,7 @@ export interface Config {
   approvalsEnabled: boolean;
 }
 
-export type CliMode = 'foreground' | 'daemon' | 'stop' | 'daemon-child' | 'logs' | 'auth';
+export type CliMode = 'foreground' | 'daemon' | 'stop' | 'daemon-child' | 'logs' | 'auth' | 'help';
 
 export interface CliOptions {
   mode: CliMode;
@@ -35,7 +35,7 @@ export interface CliOptions {
   approvalsEnabled?: false;
   workspace?: string;
   follow?: boolean;
-  rotate?: true;
+  noAuth?: true;
 }
 
 export function parseCliArgs(args: string[]): CliOptions {
@@ -50,10 +50,13 @@ export function parseCliArgs(args: string[]): CliOptions {
   let approvalsEnabled: false | undefined;
   let workspace: string | undefined;
   let follow = false;
-  let rotate = false;
+  let noAuth = false;
 
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index]!;
+    // pnpm 会把 `pnpm start -- <args>` 里的 `--` 原样传给脚本，跳过它。
+    if (arg === '--') continue;
+    if (arg === '--help' || arg === '-h') return { mode: 'help' };
     if (arg === 'logs') {
       if (mode !== 'foreground') throw new Error('Runtime arguments cannot be combined');
       mode = 'logs';
@@ -64,8 +67,8 @@ export function parseCliArgs(args: string[]): CliOptions {
       mode = 'auth';
       continue;
     }
-    if (arg === '--rotate') {
-      rotate = true;
+    if (arg === '--no-auth') {
+      noAuth = true;
       continue;
     }
     if (arg === '--workspace' || arg === '-w') {
@@ -103,11 +106,13 @@ export function parseCliArgs(args: string[]): CliOptions {
   }
 
   if (mode === 'auth') {
-    if (port !== undefined || approvalsEnabled !== undefined || workspace !== undefined || follow) {
+    if (port !== undefined || approvalsEnabled !== undefined || workspace !== undefined || follow || noAuth) {
       throw new Error('auth cannot be combined with runtime arguments');
     }
   } else {
-    if (rotate) throw new Error('--rotate only applies to auth');
+    if (noAuth && (mode === 'logs' || mode === 'stop')) {
+      throw new Error('--no-auth cannot be combined with this mode');
+    }
     if (mode !== 'logs' && (workspace !== undefined || follow)) {
       throw new Error('--workspace and --follow only apply to logs');
     }
@@ -119,7 +124,7 @@ export function parseCliArgs(args: string[]): CliOptions {
     ...(approvalsEnabled === undefined ? {} : { approvalsEnabled }),
     ...(workspace === undefined ? {} : { workspace }),
     ...(follow ? { follow: true } : {}),
-    ...(rotate ? { rotate: true } : {}),
+    ...(noAuth ? { noAuth: true } : {}),
   };
 }
 
@@ -133,6 +138,48 @@ export function getCliArgs(argv: string[] = process.argv): string[] {
 const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = 29090;
 const DEFAULT_HOME = join(homedir(), '.mcpx-lite');
+
+const HELP_TEXT = `mcpx-lite — 把本机文件、Shell 和其他 MCP 服务接入 AI 客户端的 MCP Runtime
+
+用法：
+  mcpx-lite [选项]                前台启动 MCP 服务
+  mcpx-lite --daemon [选项]       后台启动（-d）
+  mcpx-lite --stop                停止已注册的后台进程
+  mcpx-lite logs [选项]           查看观测日志
+  mcpx-lite auth                  查看 Bearer token 与来源
+  mcpx-lite --help                显示本帮助（-h）
+
+选项：
+  -p, --port <port>    监听端口（默认 29090；优先于 MCPX_LITE_PORT）
+      --no-approval    关闭全部审批：危险操作直接执行
+      --no-auth        跳过鉴权：即使配置了 token 也不校验
+  -h, --help           显示本帮助并退出
+
+logs 选项：
+  -w, --workspace <path>   按 workspace 过滤（子串模糊匹配，路径存在时按 realpath 匹配）
+  -f, --follow             持续追踪新记录
+
+auth：
+  打印 token 来源与 token；未配置时提示如何配置
+  配置方式：环境变量 MCPX_LITE_AUTH_TOKEN，或 ~/.mcpx-lite/auth.json（{"token":"..."}，0600）
+
+环境变量：
+  MCPX_LITE_HOST            监听地址（默认 127.0.0.1）
+  MCPX_LITE_PORT            监听端口（默认 29090）
+  MCPX_LITE_HOME            Session 与后台运行数据目录（默认 ~/.mcpx-lite）
+  MCPX_LITE_GLOBAL_SKILLS   全局 Skill 目录（默认 ~/.agents/skills）
+  MCPX_LITE_LOG             普通日志级别：debug | info | off（默认 debug）
+  MCPX_LITE_OBS             观测日志级别：debug | info | off（默认 debug）
+  MCPX_LITE_APPROVALS       设为 off 关闭审批（默认 on）
+  MCPX_LITE_AUTH_TOKEN      /mcp 的 Bearer token（优先于 auth.json）
+
+示例：
+  mcpx-lite
+  mcpx-lite --daemon --port 3000
+  mcpx-lite logs -w ~/proj -f
+  mcpx-lite auth
+  mcpx-lite --no-auth
+`;
 
 export function loadConfig(
   env: NodeJS.ProcessEnv = process.env,
@@ -268,6 +315,10 @@ export function createShutdownHandler(opts: {
 export async function main(args: string[] = getCliArgs()): Promise<void> {
   const cli = parseCliArgs(args);
   const config = loadConfig(process.env, cli.port, cli.approvalsEnabled);
+  if (cli.mode === 'help') {
+    process.stdout.write(HELP_TEXT);
+    return;
+  }
   if (cli.mode === 'stop') {
     const stopped = await stopRuntime(config.home);
     process.stdout.write(stopped ? 'mcpx-lite stopped\n' : 'mcpx-lite is not running\n');
@@ -279,18 +330,11 @@ export async function main(args: string[] = getCliArgs()): Promise<void> {
   }
   if (cli.mode === 'auth') {
     const state = await loadAuthToken({ env: process.env, home: config.home });
-    if (cli.rotate) {
-      const written = await writeAuthToken(config.home);
-      process.stdout.write(`token written to ${written.path} (mode 0600)\ntoken: ${written.token}\n`);
-      process.stdout.write('note: restart the running server for the new token to take effect\n');
-      if (state.source === 'env') {
-        process.stdout.write(`note: ${AUTH_ENV} is set and takes precedence over the file\n`);
-      }
-      return;
-    }
     if (!state.token) {
       process.stdout.write(`auth disabled: no token in ${AUTH_ENV} or ${join(config.home, AUTH_FILE)}\n`);
-      process.stdout.write('run `mcpx-lite auth --rotate` to generate one\n');
+      process.stdout.write(
+        `set ${AUTH_ENV} or write {"token":"..."} to ${join(config.home, AUTH_FILE)} to enable it\n`,
+      );
       return;
     }
     const source = state.source === 'env' ? AUTH_ENV : join(config.home, AUTH_FILE);
@@ -303,7 +347,9 @@ export async function main(args: string[] = getCliArgs()): Promise<void> {
   }
 
   await stopRuntime(config.home);
-  const auth = await loadAuthToken({ env: process.env, home: config.home });
+  const auth = cli.noAuth
+    ? { source: 'none' as const }
+    : await loadAuthToken({ env: process.env, home: config.home });
   const { deps, logger } = createDeps(config, undefined, auth);
   const server = createHttpServer(deps);
 
@@ -338,7 +384,9 @@ export async function main(args: string[] = getCliArgs()): Promise<void> {
       message: '审批已关闭：危险 shell、越界文件操作、trash 与 MCP 首次连接/调用将不再等待确认',
     });
   }
-  if (auth.token) {
+  if (cli.noAuth) {
+    logger.event('auth-disabled', { reason: '--no-auth' });
+  } else if (auth.token) {
     logger.event('auth-enabled', { source: auth.source });
   }
   if (!isLoopback(config.host)) {

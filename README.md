@@ -29,6 +29,8 @@ pnpm start -- --stop
 
 `--port` 也可写作 `-p`。Windows 10/11 需要系统自带的 Windows PowerShell 5.1；macOS 和 Linux 使用 Bash。
 
+查看完整命令、选项与环境变量：`pnpm start -- --help`（安装后为 `mcpx-lite --help`）。
+
 ## 工具
 
 | 工具 | 用途 |
@@ -54,11 +56,12 @@ pnpm start -- --stop
 token 来源按优先级：环境变量 `MCPX_LITE_AUTH_TOKEN`，其次 `~/.mcpx-lite/auth.json`（`{"token":"..."}`，权限 0600）。`auth.json` 存在但内容非法时服务拒绝启动，不会静默降级为无鉴权。
 
 ```bash
-mcpx-lite auth            # 查看 token 来源与 token
-mcpx-lite auth --rotate   # 生成新 token 写入 ~/.mcpx-lite/auth.json
+openssl rand -base64 32                  # 生成 token
+mcpx-lite auth                           # 查看当前 token 来源与 token
+mcpx-lite --no-auth                      # 即使配置了 token 也跳过鉴权启动
 ```
 
-服务在启动时读取一次 token；`auth --rotate` 只影响之后启动的进程，轮换后需要重启服务。环境变量优先于文件，同时设置时 `auth --rotate` 的写入不会生效。
+服务在启动时读取一次 token。`--no-auth` 会完全跳过鉴权，包括忽略 `MCPX_LITE_AUTH_TOKEN` 与 `auth.json`；非回环地址仍会打印警告。
 
 这是 MCP 授权规范中 Bearer 凭证的最小实现，不包含 OAuth 发现（Protected Resource Metadata、授权服务器、动态客户端注册、scope）。客户端需要手工配置请求头。
 
