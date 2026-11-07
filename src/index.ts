@@ -7,6 +7,7 @@ import { checkBearer, AUTH_ENV, AUTH_FILE, loadAuthToken, type AuthState } from 
 import { createLogger, resolveLogLevel, type Logger, type LogLevel } from './log.js';
 import { runLogsCommand } from './logs.js';
 import { createObservationRecorder } from './observation.js';
+import { DEFAULT_PROMPTS, loadPrompts, type PromptConfig } from './prompts.js';
 import { createMcpConnection } from './mcp-client.js';
 import { McpManager } from './mcp-manager.js';
 import { McpTrustStore } from './mcp-trust.js';
@@ -25,6 +26,8 @@ export interface Config {
   logLevel: LogLevel;
   observationLevel: LogLevel;
   approvalsEnabled: boolean;
+  /** 提示词配置文件：MCPX_LITE_PROMPTS 优先，默认 <home>/prompts.json */
+  promptsPath: string;
 }
 
 export type CliMode = 'foreground' | 'daemon' | 'stop' | 'daemon-child' | 'logs' | 'auth' | 'help';
@@ -172,6 +175,7 @@ auth：
   MCPX_LITE_OBS             观测日志级别：debug | info | off（默认 debug）
   MCPX_LITE_APPROVALS       设为 off 关闭审批（默认 on）
   MCPX_LITE_AUTH_TOKEN      /mcp 的 Bearer token（优先于 auth.json）
+  MCPX_LITE_PROMPTS         提示词配置文件路径（默认 <home>/prompts.json）
 
 示例：
   mcpx-lite
@@ -188,15 +192,17 @@ export function loadConfig(
 ): Config {
   const port = Number.parseInt(env['MCPX_LITE_PORT'] ?? '', 10);
   const approvalsEnabled = approvalsOverride ?? env['MCPX_LITE_APPROVALS']?.trim().toLowerCase() !== 'off';
+  const home = env['MCPX_LITE_HOME']?.trim() || DEFAULT_HOME;
 
   return {
     host: env['MCPX_LITE_HOST']?.trim() || DEFAULT_HOST,
     port: portOverride ?? (Number.isFinite(port) && port > 0 ? port : DEFAULT_PORT),
-    home: env['MCPX_LITE_HOME']?.trim() || DEFAULT_HOME,
+    home,
     globalSkillsDir: env['MCPX_LITE_GLOBAL_SKILLS']?.trim() || join(homedir(), SKILLS_SUBDIR),
     logLevel: resolveLogLevel(env['MCPX_LITE_LOG']),
     observationLevel: resolveLogLevel(env['MCPX_LITE_OBS']),
     approvalsEnabled,
+    promptsPath: env['MCPX_LITE_PROMPTS']?.trim() || join(home, 'prompts.json'),
   };
 }
 
@@ -266,6 +272,7 @@ function createDeps(
   config: Config,
   logger?: Logger,
   auth: AuthState = { source: 'none' },
+  prompts: PromptConfig = DEFAULT_PROMPTS,
 ): { deps: Deps; logger: Logger } {
   const resolvedLogger =
     logger ??
@@ -287,6 +294,7 @@ function createDeps(
       mcpTrust: new McpTrustStore(),
       mcpGlobalPath: join(homedir(), '.agents', 'mcp.json'),
       trashBackend: createSystemTrashBackend(),
+      prompts,
       config: { host: config.host, port: config.port, approvalsEnabled: config.approvalsEnabled },
     },
   };
@@ -347,10 +355,11 @@ export async function main(args: string[] = getCliArgs()): Promise<void> {
   }
 
   await stopRuntime(config.home);
+  const prompts = await loadPrompts({ path: config.promptsPath });
   const auth = cli.noAuth
     ? { source: 'none' as const }
     : await loadAuthToken({ env: process.env, home: config.home });
-  const { deps, logger } = createDeps(config, undefined, auth);
+  const { deps, logger } = createDeps(config, undefined, auth, prompts);
   const server = createHttpServer(deps);
 
   await new Promise<void>((ready, reject) => {

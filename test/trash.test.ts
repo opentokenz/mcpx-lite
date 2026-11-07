@@ -176,7 +176,7 @@ describe('trash 工具', () => {
       ['a.txt'],
       ['a.txt', 'b.txt', 'c.txt'],
     ]) {
-      const args = { sessionId, paths, goal: 'g', reason: 'r' };
+      const args = { sessionId, paths };
       const outcome = toOutcome(await h.client.send(approvalRetryBody('trash', args, token)));
       expect(outcome.isError, JSON.stringify(paths)).toBe(true);
       expect(outcome.text, JSON.stringify(paths)).toMatch(/不匹配/);
@@ -186,7 +186,7 @@ describe('trash 工具', () => {
 
   it('二次确认允许修改或省略 goal / reason', async () => {
     await writeFile(join(h.workspace, 'old.txt'), 'old\n', 'utf8');
-    const firstArgs = { sessionId, paths: ['old.txt'], goal: '首轮目标', reason: '首轮原因' };
+    const firstArgs = { sessionId, paths: ['old.txt'] };
     const token = expectApproval(await h.client.callTool('trash', firstArgs)).approvalToken;
 
     const retry = toOutcome(

@@ -12,8 +12,6 @@ describe.skipIf(process.platform !== 'win32')('shell 工具（Windows PowerShell
       sessionId,
       command,
       ...(timeout === undefined ? {} : { timeout }),
-      goal: '验证 PowerShell',
-      reason: '测试 Windows shell',
     });
 
   const shellApproved = (command: string, timeout?: number) =>
@@ -21,8 +19,6 @@ describe.skipIf(process.platform !== 'win32')('shell 工具（Windows PowerShell
       sessionId,
       command,
       ...(timeout === undefined ? {} : { timeout }),
-      goal: '验证 PowerShell',
-      reason: '测试 Windows shell',
     });
 
   beforeEach(async () => {
@@ -31,8 +27,6 @@ describe.skipIf(process.platform !== 'win32')('shell 工具（Windows PowerShell
       await harness.callTool('session', {
         action: 'create',
         workspace: harness.workspace,
-        goal: '测试 Windows shell',
-        reason: '创建临时 session',
       }),
     );
     sessionId = session['sessionId'] as string;

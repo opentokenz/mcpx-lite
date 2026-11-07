@@ -5,8 +5,9 @@ import type { Logger } from './log.js';
 import type { McpConnection } from './mcp-client.js';
 import type { McpManager } from './mcp-manager.js';
 import type { McpTrustStore } from './mcp-trust.js';
+import { applyToolPrompts, createInstructions, type PromptConfig } from './prompts.js';
 import { registerTools, type ToolDef } from './registry.js';
-import { createGatewayInstructions, type SessionStore } from './session.js';
+import type { SessionStore } from './session.js';
 import type { SkillIndex } from './skills.js';
 import type { TrashBackend } from './trash.js';
 import { createMcpTool } from './tools/mcp-tool.js';
@@ -18,6 +19,7 @@ import { createEditTool } from './tools/edit.js';
 import { readTool } from './tools/read.js';
 import { createWriteTool } from './tools/write.js';
 import { createTrashTool } from './tools/trash.js';
+import { createReportTool } from './tools/report.js';
 
 const SERVER_INFO = { name: 'mcpx-lite', version: '0.1.0' };
 
@@ -33,32 +35,38 @@ export interface Deps {
   mcpTrust: McpTrustStore;
   mcpGlobalPath: string;
   trashBackend: TrashBackend;
+  /** 网关提示词与工具描述；默认来自 prompts.json */
+  prompts: PromptConfig;
   config: { host: string; port: number; approvalsEnabled: boolean };
 }
 
-/** 9 个工具的装配点（工具模块只依赖自己需要的协作者）。 */
+/** MCP 工具装配点；工具模块只依赖自己需要的协作者。 */
 export function createTools(deps: Deps): ToolDef[] {
-  return [
-    createSessionTool(deps),
-    createSkillsTool(deps),
-    createMcpTool({
-      manager: deps.mcpManager,
-      trust: deps.mcpTrust,
-      approvals: deps.approvals,
-      globalPath: deps.mcpGlobalPath,
-    }),
-    readTool,
-    createWriteTool(deps.approvals),
-    createTrashTool(deps.approvals, deps.trashBackend),
-    createEditTool(deps.approvals),
-    createShellTool(deps.approvals),
-    createFetchTool({ approvals: deps.approvals }),
-  ];
+  return applyToolPrompts(
+    [
+      createSessionTool(deps),
+      createReportTool(),
+      createSkillsTool(deps),
+      createMcpTool({
+        manager: deps.mcpManager,
+        trust: deps.mcpTrust,
+        approvals: deps.approvals,
+        globalPath: deps.mcpGlobalPath,
+      }),
+      readTool,
+      createWriteTool(deps.approvals),
+      createTrashTool(deps.approvals, deps.trashBackend),
+      createEditTool(deps.approvals),
+      createShellTool(deps.approvals),
+      createFetchTool({ approvals: deps.approvals }),
+    ],
+    deps.prompts,
+  );
 }
 
 export function buildServer(deps: Deps): McpServer {
   const server = new McpServer(SERVER_INFO, {
-    instructions: createGatewayInstructions(deps.config.approvalsEnabled),
+    instructions: createInstructions(deps.prompts, deps.config.approvalsEnabled),
   });
   registerTools(server, { tools: createTools(deps), sessions: deps.sessions, logger: deps.logger });
   return server;

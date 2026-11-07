@@ -28,9 +28,28 @@ describe.skipIf(process.platform === 'win32')('本地二进制安装脚本', () 
         const installed = join(fixture.home, '.local', 'bin', 'mcpx-lite');
         expect(await readFile(installed, 'utf8')).toBe(`built ${target.build}\n`);
         await expect(access(installed, constants.X_OK)).resolves.toBeUndefined();
+
+        const prompts = join(fixture.home, '.mcpx-lite', 'prompts.json');
+        expect(await readFile(prompts, 'utf8')).toBe('{"fixture": true}\n');
       } finally {
         await rm(fixture.root, { recursive: true, force: true });
       }
+    }
+  });
+
+  it('已存在的 prompts.json 不会被安装脚本覆盖', async () => {
+    const fixture = await createFixture('Darwin', 'arm64');
+    try {
+      const prompts = join(fixture.home, '.mcpx-lite', 'prompts.json');
+      await mkdir(dirname(prompts), { recursive: true });
+      await writeFile(prompts, 'user edited\n', 'utf8');
+
+      const result = fixture.run();
+
+      expect(result.status, result.stderr).toBe(0);
+      expect(await readFile(prompts, 'utf8')).toBe('user edited\n');
+    } finally {
+      await rm(fixture.root, { recursive: true, force: true });
     }
   });
 
@@ -61,6 +80,7 @@ async function createFixture(os: string, arch: string) {
   await mkdir(fakeBin, { recursive: true });
   await mkdir(home, { recursive: true });
   await symlink(installScript, join(root, 'install.sh'));
+  await writeFile(join(root, 'prompts.json'), '{"fixture": true}\n', 'utf8');
   await writeFile(
     join(fakeBin, 'uname'),
     '#!/bin/sh\ncase "$1" in\n  -s) printf "%s\\n" "$INSTALL_TEST_OS" ;;\n  -m) printf "%s\\n" "$INSTALL_TEST_ARCH" ;;\n  *) exit 2 ;;\nesac\n',

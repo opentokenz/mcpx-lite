@@ -1,5 +1,5 @@
 import { realpath } from 'node:fs/promises';
-import { hasAuditInfo, renderToolEntry, resolveColorMode } from './log.js';
+import { renderToolEntry, resolveColorMode } from './log.js';
 import { followObservationRecords, readObservationRecords, type ObservationRecord } from './observation.js';
 
 export interface LogsCommandOptions {
@@ -11,6 +11,8 @@ export interface LogsCommandOptions {
   out?: (chunk: string) => void;
   /** 测试注入；默认取 stdout.isTTY */
   isTty?: boolean;
+  /** 可选的跟踪中止信号。 */
+  signal?: AbortSignal;
 }
 
 /** `mcpx-lite logs`：读取结构化观测记录，按 workspace 过滤后重新着色输出。 */
@@ -18,13 +20,14 @@ export async function runLogsCommand(opts: LogsCommandOptions): Promise<void> {
   const out = opts.out ?? ((chunk: string) => void process.stdout.write(chunk));
   const colors = resolveColorMode(process.env, opts.isTty ?? process.stdout.isTTY === true);
   const workspace = opts.workspace === undefined ? undefined : await resolveWorkspaceFilter(opts.workspace);
-  let needsSeparator = false;
-
+  const startedCalls = new Set<number>();
   const render = (record: ObservationRecord): void => {
-    // 与终端一致：只有带 goal/reason 的卡片之间插空行
-    if (needsSeparator && hasAuditInfo(record)) out('\n');
-    out(`${renderToolEntry(record, { colors, showWorkspace: true }).join('\n')}\n`);
-    needsSeparator = true;
+    const started = startedCalls.has(record.id);
+    if (record.phase === 'call') startedCalls.add(record.id);
+    out(`${renderToolEntry(record, { colors, compact: opts.follow, omitTitle: started }).join('\n')}\n`);
+    if (record.phase === 'done' || record.phase === 'fail' || record.phase === 'required' || record.phase === 'declined') {
+      startedCalls.delete(record.id);
+    }
   };
 
   if (!opts.follow) {
@@ -34,6 +37,8 @@ export async function runLogsCommand(opts: LogsCommandOptions): Promise<void> {
 
   const controller = new AbortController();
   const stop = (): void => controller.abort();
+  if (opts.signal?.aborted) stop();
+  opts.signal?.addEventListener('abort', stop, { once: true });
   process.once('SIGINT', stop);
   try {
     for await (const record of followObservationRecords(opts.home, { workspace, signal: controller.signal })) {
@@ -41,6 +46,7 @@ export async function runLogsCommand(opts: LogsCommandOptions): Promise<void> {
     }
   } finally {
     process.removeListener('SIGINT', stop);
+    opts.signal?.removeEventListener('abort', stop);
   }
 }
 

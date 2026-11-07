@@ -10,6 +10,7 @@ import { createMcpConnection } from '../src/mcp-client.js';
 import { McpManager } from '../src/mcp-manager.js';
 import { McpTrustStore } from '../src/mcp-trust.js';
 import { buildServer, type Deps } from '../src/server.js';
+import { DEFAULT_PROMPTS, type PromptConfig } from '../src/prompts.js';
 import { SessionStore } from '../src/session.js';
 import { SkillIndex } from '../src/skills.js';
 
@@ -229,6 +230,7 @@ export async function createHarness(
     ownedDirs?: string[];
     trashBackend?: { trash(path: string): Promise<void> };
     approvalsEnabled?: boolean;
+    prompts?: PromptConfig;
   } = {},
 ): Promise<Harness> {
   const owned = opts.ownedDirs ?? [];
@@ -261,6 +263,7 @@ export async function createHarness(
           throw new Error('trash backend unavailable in test harness');
         },
       } satisfies { trash(path: string): Promise<void> }),
+    prompts: opts.prompts ?? DEFAULT_PROMPTS,
     config: loadConfig({
       MCPX_LITE_HOME: home,
       ...(opts.approvalsEnabled === false ? { MCPX_LITE_APPROVALS: 'off' } : {}),
@@ -314,6 +317,7 @@ export async function createHarness(
       workspace,
       ownedDirs: owned,
       approvalsEnabled: opts.approvalsEnabled,
+      prompts: opts.prompts,
     }),
     cleanup: async () => {
       await deps.mcpManager.closeAll();

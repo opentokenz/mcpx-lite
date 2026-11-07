@@ -51,9 +51,6 @@ function shellCard(entry: Partial<ToolLogEntry> = {}): ToolLogEntry {
     ms: 42,
     target: 'pnpm test',
     fields: {
-      session: 'ses_ab12cd34ef56',
-      goal: '验证当前代码',
-      reason: '改完 edit 后确认没破坏行为',
       result: 'exit 0 · stderr 0 chars',
       stdout: '> vitest run\nTest Files 26 passed | 1 skipped',
     },
@@ -102,15 +99,14 @@ describe('工具 transcript', () => {
     sink.logger.tool(shellCard());
 
     expect(sink.plain).toEqual([
-      '  goal 验证当前代码 · reason 改完 edit 后确认没破坏行为 · session ses_ab12cd34ef56',
       '• Ran  pnpm test',
       '  └ > vitest run',
       '    Test Files 26 passed | 1 skipped',
       '  ✓ 42ms · exit 0 · stderr 0 chars',
     ]);
-    expect(sink.lines[1]).toContain('38;5;208mRan');
-    expect(sink.lines[1]).toContain('36mpnpm test');
-    expect(sink.lines[2]).toContain('\u001b[2m');
+    expect(sink.lines[0]).toContain('38;5;208mRan');
+    expect(sink.lines[0]).toContain('36mpnpm test');
+    expect(sink.lines[1]).toContain('\u001b[2m');
     expectWithinWidth(sink.lines, WIDTH);
   });
 
@@ -125,8 +121,7 @@ describe('工具 transcript', () => {
     });
     sink.logger.tool(shellCard({ fields: { result: 'exit 0 · stderr 0 chars' } }));
 
-    expect(sink.plain[0]).toContain('session ses_ab12cd34ef56');
-    expect(sink.plain[1]).toBe('• Ran  pnpm test');
+    expect(sink.plain[0]).toBe('• Ran  pnpm test');
     expect(sink.plain.filter((line) => line.includes('• Ran'))).toHaveLength(1);
     expect(sink.plain.at(-1)).toBe('  ✓ 42ms · exit 0 · stderr 0 chars');
   });
@@ -143,8 +138,7 @@ describe('工具 transcript', () => {
     expect(sink.lines).toEqual([]);
 
     sink.logger.tool(shellCard());
-    expect(sink.plain[0]).toContain('session ses_ab12cd34ef56');
-    expect(sink.plain[1]).toBe('• Ran  pnpm test');
+    expect(sink.plain[0]).toBe('• Ran  pnpm test');
     expect(sink.plain.at(-1)).toContain('✓ 42ms');
   });
 
@@ -213,7 +207,7 @@ describe('工具 transcript', () => {
     expect(sink.lines[stderrIndex]).toContain('\u001b[31m');
   });
 
-  it('不同工具调用块之间保留一个空行作为分割', () => {
+  it('不同工具调用块之间不插入空行', () => {
     const sink = collector('debug');
     sink.logger.tool(shellCard({ id: 1 }));
     sink.logger.tool({
@@ -226,8 +220,7 @@ describe('工具 transcript', () => {
 
     const secondTitle = sink.plain.findIndex((line) => line === '• Ran  pwd');
     expect(secondTitle).toBeGreaterThan(1);
-    expect(sink.plain[secondTitle - 1]).toContain('goal 再验证一次');
-    expect(sink.plain[secondTitle - 2]).toBe('');
+    expect(sink.plain[secondTitle - 1]).not.toBe('');
   });
 
   it('MCP 工具参数放在工具标题下方', () => {
@@ -248,8 +241,7 @@ describe('工具 transcript', () => {
       },
     });
 
-    expect(sink.plain.slice(0, 4)).toEqual([
-      '  goal 查看数据库表 · reason 需要确认 schema · session ses_ab12cd34ef56',
+    expect(sink.plain.slice(0, 3)).toEqual([
       '• MCP  mcp:dbx call dbx_list_tables',
       '  action call · server dbx · name dbx_list_tables',
       '  ✓ 1 call',
@@ -301,7 +293,7 @@ describe('工具 transcript', () => {
     expect(info.plain).not.toContain('');
   });
 
-  it('goal / reason / session 同行展示，超宽时按字段行换行', () => {
+  it('不显示 goal / reason / session 字段', () => {
     const sink = collector('debug', { columns: 72 });
     sink.logger.tool(
       shellCard({
@@ -315,9 +307,9 @@ describe('工具 transcript', () => {
     );
 
     const text = sink.plain.join('\n');
-    expect(text).toContain('session ses_ab12cd34ef56');
-    expect(text).toContain('goal 验证当前代码');
-    expect(text).toContain('reason 改完 edit 后确认没破坏行为');
+    expect(text).not.toContain('session ses_ab12cd34ef56');
+    expect(text).not.toContain('goal 验证当前代码');
+    expect(text).not.toContain('reason 改完 edit 后确认没破坏行为');
     expectWithinWidth(sink.lines, 72);
   });
 
@@ -429,8 +421,7 @@ describe('工具配色与输出通道', () => {
       sink.logger.tool(shellCard());
 
       expect(sink.writes.every((line) => !line.includes('\u001b['))).toBe(true);
-      expect(sink.plain[0]).toContain('session ses_ab12cd34ef56');
-      expect(sink.plain[1]).toBe('• Ran  pnpm test');
+      expect(sink.plain[0]).toBe('• Ran  pnpm test');
       expect(sink.plain.at(-1)).toContain('✓ 42ms');
     }
   });
@@ -526,7 +517,7 @@ describe('日志通道分离', () => {
     expect(quietEvents.plain).toContain('• Ran  pnpm test');
   });
 
-  it('record 回调只收到可留存的阶段，不记录 call', () => {
+  it('record 回调记录调用开始及结束阶段', () => {
     const recorded: ToolLogEntry[] = [];
     const sink = collector('debug', { record: (entry) => void recorded.push(entry) });
 
@@ -534,6 +525,6 @@ describe('日志通道分离', () => {
     sink.logger.tool(shellCard({ id: 1 }));
     sink.logger.tool(shellCard({ id: 2, phase: 'fail', error: 'boom' }));
 
-    expect(recorded.map((entry) => entry.phase)).toEqual(['done', 'fail']);
+    expect(recorded.map((entry) => entry.phase)).toEqual(['call', 'done', 'fail']);
   });
 });

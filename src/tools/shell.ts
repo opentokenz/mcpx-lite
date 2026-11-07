@@ -8,14 +8,15 @@ import {
 } from '../approval.js';
 import { ToolError } from '../errors.js';
 import { analyzePowerShellCommand } from '../powershell-risk.js';
-import { defineTool, withGoalReason, type ToolDef } from '../registry.js';
+import { DEFAULT_PROMPTS } from '../prompts.js';
+import { defineTool, type ToolDef } from '../registry.js';
 import { analyzeShellCommand, summarizeRisk } from '../risk.js';
 import { buildShellLaunch, buildTreeKill } from './shell-runtime.js';
 
 const MAX_OUTPUT_CHARS = 100_000;
 const KILL_GRACE_MS = 5_000;
 
-export const shellSchema = withGoalReason({
+export const shellSchema = z.object({
   sessionId: z.string().min(1).describe('session create 返回的会话 id'),
   command: z.string().min(1).describe('shell 命令，由 session 的 Shell Runtime 执行，默认工作目录是 session.workspace'),
   timeout: z
@@ -28,35 +29,11 @@ export const shellSchema = withGoalReason({
   ...APPROVAL_INPUT_FIELDS,
 });
 
-export const SHELL_DESCRIPTION = `在真实机器上执行 Shell 命令，返回 stdout / stderr / exitCode（cwd 默认为 session.workspace）。
-
-用途：运行真实机器上的命令，例如测试、编译、Git 与只读查询。默认 cwd 是 session.workspace，
-但命令可以访问 workspace 之外的路径、网络和进程，因此可能产生真实且持久的副作用。macOS/Linux 使用 Bash，Windows 使用系统自带的 Windows PowerShell 5.1。
-需要删除文件或目录时优先使用 trash 工具；shell 的 rm / rmdir 仍按危险命令要求审核。
-
-参数：
-- sessionId：必填
-- command：必填，Shell command（管道、&&、重定向都可用）
-- timeout：默认 120000ms，上限 600000ms；超时杀整个进程树并返回 timedOut=true
-- goal / reason：可选审计字段；提供时写入 session history
-
-行为：stdout / stderr 各自最多保留 100_000 字符（超出置 stdoutTruncated / stderrTruncated）。
-没有沙箱、没有回滚：命令产生的副作用会真实保留。
-
-风险门禁（服务端强制执行）：
-- 明确安全的只读命令、unknown 命令与可撤回的本地 Git 操作直接执行；unknown 包括未列入规则的命令及无法静态分析的语法。
-- 命中危险命令规则/前缀的调用先返回 approval_required，确认前不会启动 shell；PowerShell 解析报错或解析器不可用时直接拒绝执行；可能丢弃本地改动的 Git 参数形式仍需审批；POSIX 下可解析的 bash / sh / zsh -c 会递归检查其命令字符串。
-- 用户确认后用原 command / timeout 携带 approvalToken + approvalDecision=approve 重试；取消、token 失效或参数变化都不会执行。
-
-示例：
-{ "sessionId": "ses_ab12cd34ef56", "command": "pnpm test", "timeout": 300000 }
-{ "sessionId": "ses_ab12cd34ef56", "command": "git status --short" }`;
-
 export function createShellTool(approvals: ApprovalCodec): ToolDef {
   return defineTool({
     name: 'shell',
     title: 'Shell（真实 shell）',
-    description: SHELL_DESCRIPTION,
+    description: DEFAULT_PROMPTS.tools.shell,
     schema: shellSchema,
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
     requiresSession: true,

@@ -24,16 +24,16 @@ const outsideRelative = (name: string) => `../${outsideName(name)}`;
 
 /** 只调用一轮：workspace 内写入与门禁断言。 */
 const write = (args: Record<string, unknown>) =>
-  h.callTool('write', { sessionId, goal: '写文件', reason: '落盘改动', ...args });
+  h.callTool('write', { sessionId, ...args });
 
 /** 完整两轮：workspace 外写入自动确认后执行。 */
 const writeApproved = (args: Record<string, unknown>) =>
-  h.callToolApproving('write', { sessionId, goal: '写文件', reason: '落盘改动', ...args });
+  h.callToolApproving('write', { sessionId, ...args });
 
 beforeEach(async () => {
   h = await createHarness();
   const created = expectOk(
-    await h.callTool('session', { action: 'create', workspace: h.workspace, goal: '改代码', reason: '开始任务' }),
+    await h.callTool('session', { action: 'create', workspace: h.workspace }),
   );
   sessionId = created['sessionId'] as string;
 });
@@ -99,7 +99,7 @@ describe('write 工具', () => {
   it('history 只记录目标路径与原因，不记录正文', async () => {
     expectOk(await write({ path: 'secret.txt', content: 'TOPSECRET-CONTENT' }));
 
-    const session = expectOk(await h.callTool('session', { action: 'get', sessionId, goal: 'g', reason: 'r' }));
+    const session = expectOk(await h.callTool('session', { action: 'get', sessionId }));
     const history = session['history'] as Record<string, unknown>[];
 
     expect(history[0]).toMatchObject({ tool: 'write', target: join(h.workspace, 'secret.txt'), ok: true });
@@ -176,7 +176,7 @@ describe('write workspace 边界门禁（MRTR）', () => {
     const first = await write({ path: outside, content: 'first' });
     const token = expectApproval(first).approvalToken;
 
-    const changed = { sessionId, goal: '写文件', reason: '落盘改动', path: outside, content: 'second' };
+    const changed = { sessionId, path: outside, content: 'second' };
     const retry = toOutcome(await h.client.send(approvalRetryBody('write', changed, token)));
 
     expect(retry.isError).toBe(true);
@@ -190,15 +190,11 @@ describe('write workspace 边界门禁（MRTR）', () => {
       sessionId,
       path: outside,
       content: 'approved',
-      goal: '首轮目标',
-      reason: '首轮原因',
     };
     const token = expectApproval(await h.client.callTool('write', firstArgs)).approvalToken;
 
     const retryArgs = {
       ...firstArgs,
-      goal: '二次目标可以变化',
-      reason: '二次原因可以变化',
     };
     const retry = toOutcome(await h.client.send(approvalRetryBody('write', retryArgs, token)));
 
@@ -208,7 +204,7 @@ describe('write workspace 边界门禁（MRTR）', () => {
 
   it('用户取消后不写入', async () => {
     const outside = outsideFile('cancelled.txt');
-    const args = { sessionId, goal: '写文件', reason: '落盘改动', path: outside, content: 'x' };
+    const args = { sessionId, path: outside, content: 'x' };
     const token = expectApproval(await h.client.callTool('write', args)).approvalToken;
 
     const outcome = toOutcome(
@@ -226,12 +222,12 @@ describe('write workspace 边界门禁（MRTR）', () => {
 
     await write({ path: outside, content: 'x' });
 
-    const pending = expectOk(await h.callTool('session', { action: 'get', sessionId, goal: 'g', reason: 'r' }));
+    const pending = expectOk(await h.callTool('session', { action: 'get', sessionId }));
     expect(pending['history']).toHaveLength(0);
 
     expectOk(await writeApproved({ path: outside, content: 'x' }));
 
-    const done = expectOk(await h.callTool('session', { action: 'get', sessionId, goal: 'g', reason: 'r' }));
+    const done = expectOk(await h.callTool('session', { action: 'get', sessionId }));
     expect(done['history']).toHaveLength(1);
     expect((done['history'] as Record<string, unknown>[])[0]).toMatchObject({ tool: 'write', ok: true });
   });

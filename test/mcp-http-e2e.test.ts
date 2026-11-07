@@ -150,8 +150,6 @@ describe('mcp_tool downstream Streamable HTTP', () => {
       action: 'inspect',
       sessionId,
       server: 'remote',
-      goal: '首轮 HTTP 连接目标',
-      reason: '首轮 HTTP 连接原因',
     };
 
     const first = await h.callTool('mcp_tool', firstArgs);
@@ -162,8 +160,6 @@ describe('mcp_tool downstream Streamable HTTP', () => {
       action: 'inspect',
       sessionId,
       server: 'remote',
-      goal: '二次目标变化',
-      reason: '二次原因变化',
     };
     const retried = toOutcome(
       await h.client.send(approvalRetryBody('mcp_tool', retryArgs, token)),

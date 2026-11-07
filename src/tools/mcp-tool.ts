@@ -17,7 +17,8 @@ import {
 import type { McpConnection } from '../mcp-client.js';
 import type { McpManager } from '../mcp-manager.js';
 import type { McpTrustStore } from '../mcp-trust.js';
-import { defineTool, withGoalReason, type ToolDef } from '../registry.js';
+import { DEFAULT_PROMPTS } from '../prompts.js';
+import { defineTool, type ToolDef } from '../registry.js';
 
 const MCP_ACTIONS = [
   'list',
@@ -29,7 +30,7 @@ const MCP_ACTIONS = [
   'reload',
 ] as const;
 
-export const mcpToolSchema = withGoalReason({
+export const mcpToolSchema = z.object({
   action: z.enum(MCP_ACTIONS),
   sessionId: z.string().min(1),
   server: z.string().min(1).optional(),
@@ -38,36 +39,6 @@ export const mcpToolSchema = withGoalReason({
   uri: z.string().min(1).optional(),
   ...APPROVAL_INPUT_FIELDS,
 });
-
-export const MCP_TOOL_DESCRIPTION = [
-  '下游 MCP 网关：list / inspect / call / read_resource / get_prompt / status / reload。',
-  '',
-  '配置来源：',
-  '- 全局：~/.agents/mcp.json',
-  '- 项目：<session.workspace>/.mcp.json',
-  '- project 同名 server 整项覆盖 global',
-  '',
-  '用途：',
-  '- list：只读取 effective MCP 配置摘要，不连接下游',
-  '- inspect：连接指定 server 并返回 server metadata 与 tools/resources/prompts catalog',
-  '- call：调用下游 tool',
-  '- read_resource：读取下游 resource',
-  '- get_prompt：读取下游 prompt',
-  '- status：查看当前连接状态，不主动连接',
-  '- reload：重新读取 global + project 配置并关闭当前 session 不再使用的 stale connection',
-  '',
-  '首版支持 stdio（command/args/env）与 Streamable HTTP（url/headers）。',
-  'env/header secret 不会出现在 list/status/history/log 中。',
-  'call：首次调用某个 server 时返回 approval_required；批准后同 session + server + resolved config 免审批。',
-  'read_resource / get_prompt：连接建立后直接执行。',
-  'project 配置首次连接仍按门禁审批；若首次操作就是 call，同一张审批卡同时绑定首次 tool + arguments。',
-  'goal / reason：可选审计字段；提供时写入 session history。',
-  '',
-  '示例：',
-  '{ "action": "list", "sessionId": "ses_ab12cd34ef56" }',
-  '{ "action": "inspect", "sessionId": "ses_ab12cd34ef56", "server": "github" }',
-  '{ "action": "call", "sessionId": "ses_ab12cd34ef56", "server": "github", "name": "search", "arguments": { "q": "mcp" } }',
-].join('\n');
 
 export function createMcpTool(deps: {
   manager: McpManager<McpConnection>;
@@ -80,7 +51,7 @@ export function createMcpTool(deps: {
   return defineTool({
     name: 'mcp_tool',
     title: 'MCP Tool（下游 MCP 网关）',
-    description: MCP_TOOL_DESCRIPTION,
+    description: DEFAULT_PROMPTS.tools.mcp_tool,
     schema: mcpToolSchema,
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
     requiresSession: true,
@@ -321,7 +292,6 @@ export function createMcpTool(deps: {
     },
   });
 }
-
 
 async function getApprovedConnection(opts: {
   server: EffectiveMcpServer;

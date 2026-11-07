@@ -41,6 +41,12 @@ if [[ ! -f "$source_binary" ]]; then
   exit 1
 fi
 
+prompts_source="$repo_root/prompts.json"
+if [[ ! -f "$prompts_source" ]]; then
+  printf 'Missing default prompts: %s\n' "$prompts_source" >&2
+  exit 1
+fi
+
 bin_dir="$HOME/.local/bin"
 mkdir -p "$bin_dir"
 destination="$bin_dir/mcpx-lite"
@@ -59,3 +65,14 @@ temporary_file=''
 trap - EXIT
 
 printf 'Installed mcpx-lite to %s\n' "$destination"
+
+# 提示词放一份到数据目录，方便直接改；已存在时不覆盖，避免冲掉用户自定义
+prompts_dir="$HOME/.mcpx-lite"
+prompts_target="$prompts_dir/prompts.json"
+mkdir -p "$prompts_dir"
+if [[ -f "$prompts_target" ]]; then
+  printf 'Kept existing prompts: %s\n' "$prompts_target"
+else
+  install -m 644 "$prompts_source" "$prompts_target"
+  printf 'Installed default prompts: %s\n' "$prompts_target"
+fi

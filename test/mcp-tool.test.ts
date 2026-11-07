@@ -548,8 +548,6 @@ describe('mcp_tool catalog actions', () => {
       action: 'inspect',
       sessionId,
       server: 'fixture',
-      goal: '首轮目标',
-      reason: '首轮原因',
     };
 
     const token = expectApproval(await h.callTool('mcp_tool', firstArgs)).approvalToken;
@@ -559,8 +557,6 @@ describe('mcp_tool catalog actions', () => {
       action: 'inspect',
       sessionId,
       server: 'fixture',
-      goal: '二次目标不同',
-      reason: '二次原因不同',
     };
     const retry = toOutcome(
       await h.client.send(approvalRetryBody('mcp_tool', retryArgs, token)),

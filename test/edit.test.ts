@@ -16,11 +16,11 @@ let sessionId: string;
 
 /** 只调用一轮：workspace 内编辑与门禁断言。 */
 const edit = (args: Record<string, unknown>) =>
-  h.callTool('edit', { sessionId, goal: '改代码', reason: '精确替换', ...args });
+  h.callTool('edit', { sessionId, ...args });
 
 /** 完整两轮：workspace 外编辑自动确认后执行。 */
 const editApproved = (args: Record<string, unknown>) =>
-  h.callToolApproving('edit', { sessionId, goal: '改代码', reason: '精确替换', ...args });
+  h.callToolApproving('edit', { sessionId, ...args });
 
 const single = (path: string, oldText: string, newText: string) => ({
   edits: [{ path, replacements: [{ oldText, newText }] }],
@@ -29,7 +29,7 @@ const single = (path: string, oldText: string, newText: string) => ({
 beforeEach(async () => {
   h = await createHarness();
   const created = expectOk(
-    await h.callTool('session', { action: 'create', workspace: h.workspace, goal: '改代码', reason: '开始任务' }),
+    await h.callTool('session', { action: 'create', workspace: h.workspace }),
   );
   sessionId = created['sessionId'] as string;
 });
@@ -175,7 +175,7 @@ describe('edit 工具', () => {
       }),
     );
 
-    const session = expectOk(await h.callTool('session', { action: 'get', sessionId, goal: 'g', reason: 'r' }));
+    const session = expectOk(await h.callTool('session', { action: 'get', sessionId }));
     const history = session['history'] as Record<string, unknown>[];
 
     expect(history).toHaveLength(2);
@@ -263,7 +263,7 @@ describe('edit workspace 边界门禁（MRTR）', () => {
       single(outside, 'beta', 'BETA'),
       single(outside, 'alpha', 'OMEGA'),
     ]) {
-      const fullArgs = { sessionId, goal: 'g', reason: 'r', ...changed };
+      const fullArgs = { sessionId, ...changed };
       const outcome = toOutcome(await h.client.send(approvalRetryBody('edit', fullArgs, token)));
 
       expect(outcome.isError, JSON.stringify(changed)).toBe(true);
@@ -281,8 +281,6 @@ describe('edit workspace 边界门禁（MRTR）', () => {
     const firstArgs = {
       sessionId,
       ...single(outside, 'old', 'new'),
-      goal: '首轮目标',
-      reason: '首轮原因',
     };
     const token = expectApproval(await h.client.callTool('edit', firstArgs)).approvalToken;
 
@@ -299,12 +297,12 @@ describe('edit workspace 边界门禁（MRTR）', () => {
 
     await edit(single(outside, 'old', 'new'));
 
-    const pending = expectOk(await h.callTool('session', { action: 'get', sessionId, goal: 'g', reason: 'r' }));
+    const pending = expectOk(await h.callTool('session', { action: 'get', sessionId }));
     expect(pending['history']).toHaveLength(0);
 
     expectOk(await editApproved(single(outside, 'old', 'new')));
 
-    const done = expectOk(await h.callTool('session', { action: 'get', sessionId, goal: 'g', reason: 'r' }));
+    const done = expectOk(await h.callTool('session', { action: 'get', sessionId }));
     expect(done['history']).toHaveLength(1);
     expect((done['history'] as Record<string, unknown>[])[0]).toMatchObject({ tool: 'edit', ok: true });
   });

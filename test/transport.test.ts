@@ -16,8 +16,6 @@ async function createSession(harness: Harness = h): Promise<Record<string, unkno
     await harness.callTool('session', {
       action: 'create',
       workspace: harness.workspace,
-      goal: '开始处理项目',
-      reason: '需要绑定项目锚点',
     }),
   );
 }
@@ -31,7 +29,7 @@ afterEach(async () => {
 });
 
 describe('tools/list', () => {
-  it('9 个工具都提供最小参数示例，goal / reason 只作为可选审计字段说明', async () => {
+  it('10 个工具都提供最小参数示例，不再描述审计字段', async () => {
     const tools = await h.listTools();
     const names = tools.map((tool) => tool.name);
 
@@ -39,18 +37,18 @@ describe('tools/list', () => {
     expect(names).toContain('skills');
     expect(names).toContain('mcp_tool');
     expect(names).toContain('trash');
-    expect(names).toHaveLength(9);
+    expect(names).toHaveLength(10);
 
     for (const tool of tools) {
       expect(tool.description).toMatch(/示例/);
-      expect(tool.description).toMatch(/goal \/ reason：可选/);
+      expect(tool.description).not.toContain('goal / reason');
       expect(tool.description).not.toContain('"goal"');
       expect(tool.description).not.toContain('"reason"');
       expect(tool.inputSchema['type']).toBe('object');
     }
   });
 
-  it('goal / reason 仍暴露为可选审计字段，但不进入 required', async () => {
+  it('不再暴露 goal / reason 审计字段', async () => {
     const session = (await h.listTools()).find((tool) => tool.name === 'session');
     const required = (session?.inputSchema['required'] ?? []) as string[];
     const properties = (session?.inputSchema['properties'] ?? {}) as Record<string, unknown>;
@@ -58,11 +56,11 @@ describe('tools/list', () => {
     expect(required).toContain('action');
     expect(required).not.toContain('goal');
     expect(required).not.toContain('reason');
-    expect(properties).toHaveProperty('goal');
-    expect(properties).toHaveProperty('reason');
+    expect(properties).not.toHaveProperty('goal');
+    expect(properties).not.toHaveProperty('reason');
   });
 
-  it('9 个工具显式暴露完整且准确的安全 annotations', async () => {
+  it('10 个工具显式暴露完整且准确的安全 annotations', async () => {
     const tools = Object.fromEntries((await h.listTools()).map((tool) => [tool.name, tool]));
 
     expect(tools['session']?.annotations).toMatchObject({
@@ -152,15 +150,13 @@ describe('session 工具', () => {
   });
 
   it('create 缺少 workspace 或不存在的 workspace 都是可读错误', async () => {
-    expect(expectError(await h.callTool('session', { action: 'create', goal: 'g', reason: 'r' }))).toContain('workspace');
+    expect(expectError(await h.callTool('session', { action: 'create' }))).toContain('workspace');
 
     expect(
       expectError(
         await h.callTool('session', {
           action: 'create',
           workspace: join(h.workspace, 'missing'),
-          goal: 'g',
-          reason: 'r',
         }),
       ),
     ).toContain('workspace does not exist');
@@ -170,11 +166,11 @@ describe('session 工具', () => {
     const created = await createSession();
     const sessionId = created['sessionId'] as string;
 
-    const got = expectOk(await h.callTool('session', { action: 'get', sessionId, goal: 'g', reason: 'r' }));
+    const got = expectOk(await h.callTool('session', { action: 'get', sessionId }));
     expect(got['id']).toBe(sessionId);
     expect(got['closedAt']).toBeNull();
 
-    const listed = expectOk(await h.callTool('session', { action: 'list', goal: 'g', reason: 'r' }));
+    const listed = expectOk(await h.callTool('session', { action: 'list' }));
     expect((listed['sessions'] as Record<string, unknown>[])[0]).toMatchObject({
       sessionId,
       workspace: h.workspace,
@@ -183,9 +179,9 @@ describe('session 工具', () => {
       closedAt: null,
     });
 
-    const closed = expectOk(await h.callTool('session', { action: 'close', sessionId, goal: 'g', reason: 'r' }));
+    const closed = expectOk(await h.callTool('session', { action: 'close', sessionId }));
     expect(closed['closedAt']).toBeTypeOf('string');
-    expect(expectError(await h.callTool('skills', { action: 'list', sessionId, goal: 'g', reason: 'r' }))).toMatch(
+    expect(expectError(await h.callTool('skills', { action: 'list', sessionId }))).toMatch(
       /closed/,
     );
   });
@@ -200,8 +196,6 @@ describe('session 工具', () => {
       await restarted.callTool('session', {
         action: 'resume',
         sessionId,
-        goal: '继续上次工作',
-        reason: '服务重启',
       }),
     );
 
@@ -211,9 +205,9 @@ describe('session 工具', () => {
   });
 
   it('未知 sessionId 被拒绝，不静默新建会话', async () => {
-    expect(expectError(await h.callTool('session', { action: 'get', sessionId: 'ses_000000000000', goal: 'g', reason: 'r' })))
+    expect(expectError(await h.callTool('session', { action: 'get', sessionId: 'ses_000000000000' })))
       .toMatch(/unknown session/);
-    expect(expectError(await h.callTool('skills', { action: 'list', sessionId: 'ses_000000000000', goal: 'g', reason: 'r' })))
+    expect(expectError(await h.callTool('skills', { action: 'list', sessionId: 'ses_000000000000' })))
       .toMatch(/unknown session/);
   });
 
@@ -221,10 +215,10 @@ describe('session 工具', () => {
     const created = await createSession();
     const sessionId = created['sessionId'] as string;
 
-    expect(expectError(await h.callTool('session', { action: 'resume', goal: 'g', reason: 'r' }))).toContain('sessionId');
-    expect(expectError(await h.callTool('session', { action: 'create', workspace: h.workspace, sessionId, goal: 'g', reason: 'r' })))
+    expect(expectError(await h.callTool('session', { action: 'resume' }))).toContain('sessionId');
+    expect(expectError(await h.callTool('session', { action: 'create', workspace: h.workspace, sessionId })))
       .toContain('sessionId');
-    expect(expectError(await h.callTool('session', { action: 'unknown', goal: 'g', reason: 'r' }))).toBeTruthy();
+    expect(expectError(await h.callTool('session', { action: 'unknown' }))).toBeTruthy();
   });
 });
 
@@ -234,18 +228,18 @@ describe('skills 工具', () => {
     const created = await createSession();
     const sessionId = created['sessionId'] as string;
 
-    const listed = expectOk(await h.callTool('skills', { action: 'list', sessionId, goal: 'g', reason: '看看有什么 skill' }));
+    const listed = expectOk(await h.callTool('skills', { action: 'list', sessionId }));
     expect(listed['skills']).toEqual([{ name: 'alpha', description: '全局 alpha', source: 'global' }]);
 
     const got = expectOk(
-      await h.callTool('skills', { action: 'get', sessionId, name: 'alpha', goal: 'g', reason: '需要 alpha 指引' }),
+      await h.callTool('skills', { action: 'get', sessionId, name: 'alpha' }),
     );
     expect(got['content']).toBe('# Alpha 正文\n');
     expect(got['source']).toBe('global');
     expect(got['path']).toBe(join(h.globalSkillsDir, 'alpha', 'SKILL.md'));
 
     await writeSkill(h.globalSkillsDir, 'gamma', skillFile('# Gamma\n', 'name: gamma\ndescription: 新增 gamma'));
-    const reloaded = expectOk(await h.callTool('skills', { action: 'reload', sessionId, goal: 'g', reason: '刷新索引' }));
+    const reloaded = expectOk(await h.callTool('skills', { action: 'reload', sessionId }));
     expect((reloaded['skills'] as { name: string }[]).map((skill) => skill.name)).toEqual(['alpha', 'gamma']);
   });
 
@@ -253,9 +247,9 @@ describe('skills 工具', () => {
     const created = await createSession();
     const sessionId = created['sessionId'] as string;
 
-    expect(expectError(await h.callTool('skills', { action: 'get', sessionId, goal: 'g', reason: 'r' }))).toContain('name');
+    expect(expectError(await h.callTool('skills', { action: 'get', sessionId }))).toContain('name');
     expect(
-      expectError(await h.callTool('skills', { action: 'get', sessionId, name: 'nope', goal: 'g', reason: 'r' })),
+      expectError(await h.callTool('skills', { action: 'get', sessionId, name: 'nope' })),
     ).toMatch(/unknown skill/);
   });
 });
@@ -265,13 +259,13 @@ describe('schema 与隔离', () => {
     const created = await createSession();
     const sessionId = created['sessionId'] as string;
 
-    const missingSession = await h.callTool('skills', { action: 'list', goal: 'g', reason: 'r' });
+    const missingSession = await h.callTool('skills', { action: 'list' });
     expect(missingSession.isError).toBe(true);
     expect(missingSession.text).toContain('sessionId');
 
     expectOk(await h.callTool('skills', { action: 'list', sessionId }));
 
-    const session = expectOk(await h.callTool('session', { action: 'get', sessionId, goal: 'g', reason: 'r' }));
+    const session = expectOk(await h.callTool('session', { action: 'get', sessionId }));
     expect(session['history']).toHaveLength(1);
 
     const entry = (session['history'] as Record<string, unknown>[])[0]!;
@@ -286,20 +280,20 @@ describe('schema 与隔离', () => {
 
     const first = await createSession();
     const second = expectOk(
-      await h.callTool('session', { action: 'create', workspace: otherWorkspace, goal: 'g2', reason: 'r2' }),
+      await h.callTool('session', { action: 'create', workspace: otherWorkspace }),
     );
 
     expect(first['workspace']).toBe(h.workspace);
     expect(second['workspace']).toBe(otherWorkspace);
 
-    expectOk(await h.callTool('skills', { action: 'list', sessionId: first['sessionId'] as string, goal: 'g', reason: 'r' }));
-    expectOk(await h.callTool('skills', { action: 'list', sessionId: second['sessionId'] as string, goal: 'g', reason: 'r' }));
+    expectOk(await h.callTool('skills', { action: 'list', sessionId: first['sessionId'] as string }));
+    expectOk(await h.callTool('skills', { action: 'list', sessionId: second['sessionId'] as string }));
 
     const firstHistory = (expectOk(
-      await h.callTool('session', { action: 'get', sessionId: first['sessionId'] as string, goal: 'g', reason: 'r' }),
+      await h.callTool('session', { action: 'get', sessionId: first['sessionId'] as string }),
     )['history'] as unknown[]).length;
     const secondHistory = (expectOk(
-      await h.callTool('session', { action: 'get', sessionId: second['sessionId'] as string, goal: 'g', reason: 'r' }),
+      await h.callTool('session', { action: 'get', sessionId: second['sessionId'] as string }),
     )['history'] as unknown[]).length;
 
     expect(firstHistory).toBe(1);
@@ -308,19 +302,21 @@ describe('schema 与隔离', () => {
 });
 
 describe('history 与终端日志', () => {
-  it('工具调用写入 history（goal / reason / target / ok）', async () => {
+  it('工具调用写入 history（target / ok，不含审计字段）', async () => {
     const created = await createSession();
     const sessionId = created['sessionId'] as string;
 
     expectError(
-      await h.callTool('skills', { action: 'get', sessionId, name: 'missing', goal: '读 skill', reason: '需要指引' }),
+      await h.callTool('skills', { action: 'get', sessionId, name: 'missing' }),
     );
 
-    const session = expectOk(await h.callTool('session', { action: 'get', sessionId, goal: 'g', reason: 'r' }));
+    const session = expectOk(await h.callTool('session', { action: 'get', sessionId }));
     const history = session['history'] as Record<string, unknown>[];
 
     expect(history).toHaveLength(1);
-    expect(history[0]).toMatchObject({ tool: 'skills', action: 'get', goal: '读 skill', reason: '需要指引', ok: false });
+    expect(history[0]).toMatchObject({ tool: 'skills', action: 'get', ok: false });
+    expect(history[0]).not.toHaveProperty('goal');
+    expect(history[0]).not.toHaveProperty('reason');
     expect(history[0]?.['target']).toBe('get missing');
     expect(history[0]?.['error']).toMatch(/unknown skill/);
   });
@@ -331,10 +327,10 @@ describe('history 与终端日志', () => {
     const secret = 'TOPSECRET-CONTENT';
 
     expectError(
-      await h.callTool('skills', { action: 'get', sessionId, name: secret, goal: 'g', reason: 'r' }),
+      await h.callTool('skills', { action: 'get', sessionId, name: secret }),
     );
 
-    const session = expectOk(await h.callTool('session', { action: 'get', sessionId, goal: 'g', reason: 'r' }));
+    const session = expectOk(await h.callTool('session', { action: 'get', sessionId }));
     expect(JSON.stringify(session['history'])).not.toContain('content');
   });
 
@@ -345,7 +341,7 @@ describe('history 与终端日志', () => {
     await writeFile(join(h.workspace, 'card-secret.txt'), secret, 'utf8');
 
     const read = expectOk(
-      await h.callTool('read', { sessionId, path: 'card-secret.txt', goal: '读配置', reason: '确认内容' }),
+      await h.callTool('read', { sessionId, path: 'card-secret.txt' }),
     );
 
     // 返回值里有正文，日志里只有行数摘要。
@@ -360,30 +356,26 @@ describe('history 与终端日志', () => {
       await h.callTool('shell', {
         sessionId,
         command: outputCommand,
-        goal: '查看输出',
-        reason: '确认 stdout 预览',
       }),
     );
     expect(h.logs.join('\n')).toContain('alpha');
     expect(h.logs.join('\n')).toContain('beta');
   });
 
-  it('终端日志使用紧凑 transcript（含 sessionId / goal / reason / 结果 / 耗时）', async () => {
+  it('终端日志不包含旧审计字段，并显示结果与耗时', async () => {
     const created = await createSession();
     const sessionId = created['sessionId'] as string;
 
-    expectOk(await h.callTool('skills', { action: 'list', sessionId, goal: '了解 skill', reason: '先看看' }));
+    expectOk(await h.callTool('skills', { action: 'list', sessionId }));
 
     expect(h.logs.some((line) => line.includes('event session-create') && line.includes(sessionId))).toBe(true);
 
     // 调用起点（debug 级）：单行标题。
     expect(h.logs.some((line) => line.includes('• Skills') && line.includes('list'))).toBe(true);
 
-    // sessionId / goal / reason 是 transcript 里默认可见的一等信息。
     const transcript = h.logs.join('\n');
-    expect(transcript).toContain(`session ${sessionId}`);
-    expect(transcript).toContain('goal 了解 skill');
-    expect(transcript).toContain('reason 先看看');
+    expect(transcript).not.toContain('goal 了解 skill');
+    expect(transcript).not.toContain('reason 先看看');
 
     expect(transcript).toMatch(/✓ \d+ms(?:\.\d+s)? · \d+ skills/);
   });

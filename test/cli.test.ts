@@ -40,6 +40,10 @@ describe('runtime CLI arguments', () => {
       observationLevel: 'info',
     });
     expect(loadConfig({}).home).toBe(join(homedir(), '.mcpx-lite'));
+    expect(loadConfig({}).promptsPath).toBe(join(homedir(), '.mcpx-lite', 'prompts.json'));
+    expect(loadConfig({ MCPX_LITE_HOME: '/tmp/mcpx-home' }).promptsPath).toBe('/tmp/mcpx-home/prompts.json');
+    expect(loadConfig({ MCPX_LITE_HOME: '/tmp/mcpx-home', MCPX_LITE_PROMPTS: '/tmp/custom.json' }).promptsPath)
+      .toBe('/tmp/custom.json');
     expect(loadConfig({}).observationLevel).toBe('debug');
     expect(loadConfig({}).approvalsEnabled).toBe(true);
     expect(loadConfig({ MCPX_LITE_APPROVALS: 'off' }).approvalsEnabled).toBe(false);

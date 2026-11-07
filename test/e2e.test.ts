@@ -36,13 +36,11 @@ describe('fetch 工具（进程内）', () => {
     await writeFile(join(h.workspace, 'dist', 'report.pdf'), PDF_BYTES);
 
     const created = expectOk(
-      await h.callTool('session', { action: 'create', workspace: h.workspace, goal: '交付产物', reason: '开始任务' }),
+      await h.callTool('session', { action: 'create', workspace: h.workspace }),
     );
     const outcome = await h.callTool('fetch', {
       sessionId: created['sessionId'] as string,
       path: 'dist/report.pdf',
-      goal: '把报告交给用户',
-      reason: '产物需要交付',
     });
     const payload = expectOk(outcome) as Record<string, unknown>;
 
@@ -71,12 +69,12 @@ describe('fetch 工具（进程内）', () => {
     await mkdir(join(h.workspace, 'adir'), { recursive: true });
 
     const created = expectOk(
-      await h.callTool('session', { action: 'create', workspace: h.workspace, goal: '交付', reason: '开始任务' }),
+      await h.callTool('session', { action: 'create', workspace: h.workspace }),
     );
     const sessionId = created['sessionId'] as string;
     const fetchFile = (args: Record<string, unknown>) =>
-      h.callTool('fetch', { sessionId, goal: '获取文件', reason: '需要原始文件', ...args });
-    const fetchArgs = { sessionId, path: outside, goal: '获取文件', reason: '需要原始文件' };
+      h.callTool('fetch', { sessionId, ...args });
+    const fetchArgs = { sessionId, path: outside };
 
     // 首轮：只返回审核卡片/token，不返回任何文件内容
     const gated = await h.callTool('fetch', fetchArgs);
@@ -99,13 +97,11 @@ describe('fetch 工具（进程内）', () => {
     await writeFile(join(h.workspace, 'dist', 'inline.zip'), bytes);
 
     const created = expectOk(
-      await h.callTool('session', { action: 'create', workspace: h.workspace, goal: '交付', reason: '开始任务' }),
+      await h.callTool('session', { action: 'create', workspace: h.workspace }),
     );
     const outcome = await h.callTool('fetch', {
       sessionId: created['sessionId'] as string,
       path: 'dist/inline.zip',
-      goal: '内联拿到产物',
-      reason: '需要原始字节',
     });
 
     expect(outcome.isError).toBe(false);
@@ -146,13 +142,11 @@ describe('fetch 工具（进程内）', () => {
     await writeFile(join(h.workspace, 'dist', 'big.bin'), bytes);
 
     const created = expectOk(
-      await h.callTool('session', { action: 'create', workspace: h.workspace, goal: '交付', reason: '开始任务' }),
+      await h.callTool('session', { action: 'create', workspace: h.workspace }),
     );
     const outcome = await h.callTool('fetch', {
       sessionId: created['sessionId'] as string,
       path: 'dist/big.bin',
-      goal: '内联拿到大文件',
-      reason: '需要原始字节',
     });
 
     const embedded = outcome.content?.[0] as { resource: { blob: string } } | undefined;
@@ -165,13 +159,11 @@ describe('fetch 工具（进程内）', () => {
     await writeFile(outside, bytes);
 
     const created = expectOk(
-      await h.callTool('session', { action: 'create', workspace: h.workspace, goal: '交付', reason: '开始任务' }),
+      await h.callTool('session', { action: 'create', workspace: h.workspace }),
     );
     const args = {
       sessionId: created['sessionId'] as string,
       path: outside,
-      goal: '内联拿到外部文件',
-      reason: '需要原始字节',
     };
 
     const first = await h.callTool('fetch', args);
@@ -192,13 +184,13 @@ describe('fetch 工具（进程内）', () => {
     await writeFile(outsideB, 'b', 'utf8');
 
     const created = expectOk(
-      await h.callTool('session', { action: 'create', workspace: h.workspace, goal: '交付', reason: '开始任务' }),
+      await h.callTool('session', { action: 'create', workspace: h.workspace }),
     );
     const sessionId = created['sessionId'] as string;
-    const first = await h.callTool('fetch', { sessionId, path: outsideA, goal: '交付', reason: '需要文件' });
+    const first = await h.callTool('fetch', { sessionId, path: outsideA });
     const token = expectApproval(first).approvalToken;
 
-    const changed = { sessionId, path: outsideB, goal: '交付', reason: '需要文件' };
+    const changed = { sessionId, path: outsideB };
     const retry = toOutcome(await h.client.send(approvalRetryBody('fetch', changed, token)));
 
     expect(retry.isError).toBe(true);
@@ -216,15 +208,11 @@ describe('fetch 工具（进程内）', () => {
     const firstArgs = {
       sessionId,
       path: outside,
-      goal: '首轮导出目标',
-      reason: '首轮导出原因',
     };
     const token = expectApproval(await h.callTool('fetch', firstArgs)).approvalToken;
 
     const retryArgs = {
       ...firstArgs,
-      goal: '二次目标变化',
-      reason: '二次原因变化',
     };
     const retry = toOutcome(await h.client.send(approvalRetryBody('fetch', retryArgs, token)));
 
@@ -235,13 +223,13 @@ describe('fetch 工具（进程内）', () => {
   it('history 只记录路径与原因，不记录文件内容', async () => {
     await writeFile(join(h.workspace, 'secret.bin'), 'TOPSECRET-BYTES', 'utf8');
     const created = expectOk(
-      await h.callTool('session', { action: 'create', workspace: h.workspace, goal: '交付', reason: '开始任务' }),
+      await h.callTool('session', { action: 'create', workspace: h.workspace }),
     );
     const sessionId = created['sessionId'] as string;
 
-    expectOk(await h.callTool('fetch', { sessionId, path: 'secret.bin', goal: '获取', reason: '需要原始文件' }));
+    expectOk(await h.callTool('fetch', { sessionId, path: 'secret.bin' }));
 
-    const session = expectOk(await h.callTool('session', { action: 'get', sessionId, goal: 'g', reason: 'r' }));
+    const session = expectOk(await h.callTool('session', { action: 'get', sessionId }));
     const history = session['history'] as Record<string, unknown>[];
 
     expect(history[0]).toMatchObject({ tool: 'fetch', target: join(h.workspace, 'secret.bin'), ok: true });
@@ -273,17 +261,19 @@ describe('真实 HTTP 端到端', () => {
     }
   });
 
-  it('暴露恰好 9 个工具，描述都带使用说明与示例', async () => {
+  it('暴露恰好 10 个工具，描述都带使用说明与示例', async () => {
     server = await h.startHttpServer();
 
     const tools = await server.client.listTools();
 
     expect(tools.map((tool) => tool.name).sort()).toEqual(
-      ['shell', 'fetch', 'edit', 'mcp_tool', 'read', 'session', 'skills', 'trash', 'write'].sort(),
+      ['shell', 'fetch', 'edit', 'mcp_tool', 'read', 'report', 'session', 'skills', 'trash', 'write'].sort(),
     );
     for (const tool of tools) {
       expect(tool.description).toMatch(/示例/);
-      expect(tool.description).toMatch(/goal \/ reason：可选/);
+      expect(tool.description).not.toContain('goal / reason');
+      expect(tool.inputSchema.properties).not.toHaveProperty('goal');
+      expect(tool.inputSchema.properties).not.toHaveProperty('reason');
       expect(tool.description).not.toContain('"goal"');
       expect(tool.description).not.toContain('"reason"');
       expect(tool.annotations).toMatchObject({
@@ -302,7 +292,7 @@ describe('真实 HTTP 端到端', () => {
     expect(names).not.toContain('download');
 
     for (const legacy of ['bash', 'download', 'export']) {
-      const outcome = await server.client.callTool(legacy, { goal: 'g', reason: 'r' });
+      const outcome = await server.client.callTool(legacy, {  });
 
       expect(outcome.error?.code, legacy).toBe(-32602);
       expect(outcome.text).toContain(`Tool ${legacy} not found`);
@@ -317,8 +307,6 @@ describe('真实 HTTP 端到端', () => {
       await client.callTool('session', {
         action: 'create',
         workspace: h.workspace,
-        goal: '生成并交付产物',
-        reason: '用户要求产出文件',
       }),
     );
     const sessionId = created['sessionId'] as string;
@@ -329,8 +317,6 @@ describe('真实 HTTP 端到端', () => {
         sessionId,
         path: 'src/hello.ts',
         content: HELLO,
-        goal: '写入口文件',
-        reason: '需要一个可运行入口',
       }),
     );
 
@@ -341,8 +327,6 @@ describe('真实 HTTP 端到端', () => {
           process.platform === 'win32'
             ? 'New-Item -ItemType Directory -Force -Path dist | Out-Null; Copy-Item -LiteralPath src/hello.ts -Destination dist/hello.txt; (Get-Item -LiteralPath dist/hello.txt).Length'
             : 'mkdir -p dist && cp src/hello.ts dist/hello.txt && wc -c < dist/hello.txt',
-        goal: '产出构建结果',
-        reason: '验证 shell 能生成待导出文件',
       }),
     );
     expect((ran['stdout'] as string).trim()).toBe(String(Buffer.byteLength(HELLO)));
@@ -350,8 +334,6 @@ describe('真实 HTTP 端到端', () => {
     const fetchedOutcome = await client.callTool('fetch', {
       sessionId,
       path: 'dist/hello.txt',
-      goal: '交付产物',
-      reason: '远端需要拿到文件',
     });
     expectOk(fetchedOutcome);
 
@@ -363,7 +345,7 @@ describe('真实 HTTP 端到端', () => {
     );
 
     // 每个工具的调用都写进了 history，且日志里不再出现下载链接
-    const session = expectOk(await client.callTool('session', { action: 'get', sessionId, goal: 'g', reason: 'r' }));
+    const session = expectOk(await client.callTool('session', { action: 'get', sessionId }));
     expect((session['history'] as unknown[]).map((entry) => (entry as { tool: string }).tool)).toEqual([
       'write',
       'shell',
@@ -385,7 +367,7 @@ describe('真实 HTTP 端到端', () => {
     server = await h.startHttpServer();
 
     const tools = await server.client.listTools();
-    expect(tools).toHaveLength(9);
+    expect(tools).toHaveLength(10);
 
     const line = h.logs.find((entry) => entry.includes('mcp-request'));
     expect(line).toContain('method="POST"');
@@ -444,13 +426,13 @@ describe('真实 HTTP 端到端：安全确认（MRTR）', () => {
     const client = server.client;
 
     const created = expectOk(
-      await client.callTool('session', { action: 'create', workspace: h.workspace, goal: 'g', reason: 'r' }),
+      await client.callTool('session', { action: 'create', workspace: h.workspace }),
     );
     const sessionId = created['sessionId'] as string;
 
     // safe fast path：不进入确认流程
     const safeCommand = process.platform === 'win32' ? '[Console]::Out.Write((Get-Location).Path)' : 'pwd';
-    const safe = await client.callTool('shell', { sessionId, command: safeCommand, goal: '验证现状', reason: 'r' });
+    const safe = await client.callTool('shell', { sessionId, command: safeCommand });
     expect(safe.resultType).not.toBe('input_required');
     expect(safe.isError).toBe(false);
     expect((expectOk(safe)['stdout'] as string).trim()).toBe(h.workspace);
@@ -461,7 +443,7 @@ describe('真实 HTTP 端到端：安全确认（MRTR）', () => {
       process.platform === 'win32'
         ? `Set-Content -LiteralPath '${gated.replaceAll("'", "''")}' -Value 'created'`
         : 'touch e2e-gated.txt';
-    const args = { sessionId, command: gatedCommand, goal: '创建文件', reason: '验证门禁' };
+    const args = { sessionId, command: gatedCommand };
     const first = await client.callTool('shell', args);
     const token = expectApproval(first).approvalToken;
 
@@ -481,7 +463,7 @@ describe('真实 HTTP 端到端：安全确认（MRTR）', () => {
     const client = server.client;
 
     const created = expectOk(
-      await client.callTool('session', { action: 'create', workspace: h.workspace, goal: 'g', reason: 'r' }),
+      await client.callTool('session', { action: 'create', workspace: h.workspace }),
     );
     const sessionId = created['sessionId'] as string;
 
@@ -491,8 +473,6 @@ describe('真实 HTTP 端到端：安全确认（MRTR）', () => {
     const args = {
       sessionId,
       edits: [{ path: outside, replacements: [{ oldText: 'old', newText: 'new' }] }],
-      goal: '改配置',
-      reason: '需要越界编辑',
     };
     const first = await client.callTool('edit', args);
     const token = expectApproval(first).approvalToken;

@@ -74,24 +74,6 @@ export function describePath(session: SessionFile | undefined, path: string): To
   }
 }
 
-/** 每个工具都必须携带的两个审计字段（描述一致，避免七个工具各写一份）。 */
-const GOAL_FIELD = z
-  .string()
-  .min(1)
-  .max(500)
-  .optional()
-  .describe('可选审计字段：本次要达成的整体目标（写入 session history）');
-const REASON_FIELD = z
-  .string()
-  .min(1)
-  .max(500)
-  .optional()
-  .describe('可选审计字段：为什么现在需要这一步调用（写入 session history）');
-
-export function withGoalReason<T extends z.ZodRawShape>(shape: T) {
-  return z.object({ ...shape, goal: GOAL_FIELD, reason: REASON_FIELD });
-}
-
 export function registerTools(
   server: McpServer,
   opts: { tools: ToolDef[]; sessions: SessionStore; logger: Logger },
@@ -171,14 +153,16 @@ async function executeTool(opts: {
       return toCallToolResult(result);
     }
 
+    const resultError = observationError(result);
     logger.tool({
       id,
       tool: tool.name,
-      phase: 'done',
+      phase: resultError ? 'fail' : 'done',
+      ...(resultError ? { error: resultError } : {}),
       ms: Date.now() - startedAt,
       target: info.target,
       workspace: sessionWorkspace,
-      fields: { ...fields(), ...resultFields(result) },
+      fields: { ...fields(), ...resultFields(tool, result) },
     });
     await recordHistory({
       sessions,
@@ -230,14 +214,9 @@ async function recordHistory(opts: {
   const sessionId = typeof opts.args['sessionId'] === 'string' ? opts.args['sessionId'] : undefined;
   if (!sessionId) return;
 
-  const goal = typeof opts.args['goal'] === 'string' && opts.args['goal'] ? opts.args['goal'] : undefined;
-  const reason = typeof opts.args['reason'] === 'string' && opts.args['reason'] ? opts.args['reason'] : undefined;
-
   const entry: HistoryEntry = {
     at: new Date().toISOString(),
     tool: opts.tool.name,
-    ...(goal ? { goal } : {}),
-    ...(reason ? { reason } : {}),
     target: opts.info.target,
     ok: opts.ok,
     ...(opts.summary ? { summary: opts.summary } : {}),
@@ -285,21 +264,34 @@ export function toCallToolResult(result: unknown): CallToolResult | InputRequire
   return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
 }
 
-/** 卡片最前面的三个审计字段：会话、目标、原因。 */
+/** 保留会话标识用于日志关联；不写入 goal / reason。 */
 function auditFields(args: Record<string, unknown>): Record<string, unknown> {
   const fields: Record<string, unknown> = {};
 
   const session = args['sessionId'];
   if (typeof session === 'string' && session) fields['session'] = session;
-  const goal = args['goal'];
-  if (typeof goal === 'string' && goal) fields['goal'] = goal;
-  const reason = args['reason'];
-  if (typeof reason === 'string' && reason) fields['reason'] = reason;
 
   return fields;
 }
 
-function resultFields(result: unknown): Record<string, unknown> {
+function observationError(result: unknown): string | undefined {
+  if (isCallToolResult(result) && result.isError) return '下游工具调用失败';
+  if (typeof result === 'object' && result !== null) {
+    const value = result as Record<string, unknown>;
+    if (value['timedOut'] === true) return 'timed out';
+    if (typeof value['exitCode'] === 'number' && value['exitCode'] !== 0) return `exit ${value['exitCode']}`;
+  }
+  return undefined;
+}
+
+function resultFields(tool: ToolDef, result: unknown): Record<string, unknown> {
+  if (tool.name === 'report' && isCallToolResult(result)) {
+    const text = result.content
+      .filter((block): block is { type: 'text'; text: string } => block.type === 'text')
+      .map((block) => block.text)
+      .join('\n');
+    return { stdout: text, result: 'progress reported' };
+  }
   return summarizeResult(result);
 }
 

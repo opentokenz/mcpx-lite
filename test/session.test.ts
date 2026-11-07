@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { createGatewayInstructions, SessionStore, resolveWorkspace } from '../src/session.js';
+import { SessionStore, resolveWorkspace } from '../src/session.js';
 import type { SessionFile } from '../src/session.js';
 import type { SkillMeta } from '../src/skills.js';
 
@@ -40,20 +40,6 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await rm(root, { recursive: true, force: true });
-});
-
-describe('createGatewayInstructions', () => {
-  it('说明这是真实机器网关、workspace 不是边界、破坏性操作需确认', () => {
-    const instructions = createGatewayInstructions();
-    expect(instructions).toContain('mcpx-lite');
-    expect(instructions).toContain('不是沙箱');
-    expect(instructions).toContain('真实');
-    expect(instructions).toContain('workspace');
-    expect(instructions).toMatch(/向用户|用户确认/);
-    expect(instructions).toMatch(/删除|rm -rf|git/);
-    expect(instructions).toContain('工具调用前先简述意图');
-    expect(instructions).toContain('反馈有价值的发现');
-  });
 });
 
 describe('SessionStore.create', () => {

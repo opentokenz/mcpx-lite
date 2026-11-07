@@ -18,16 +18,16 @@ let sessionId: string;
 
 /** 只调用一轮：用于 safe 命令与门禁断言。 */
 const shell = (args: Record<string, unknown>) =>
-  h.callTool('shell', { sessionId, goal: '执行命令', reason: '验证现状', ...args });
+  h.callTool('shell', { sessionId, ...args });
 
 /** 完整两轮：需要确认的命令自动确认后执行。 */
 const shellApproved = (args: Record<string, unknown>) =>
-  h.callToolApproving('shell', { sessionId, goal: '执行命令', reason: '验证现状', ...args });
+  h.callToolApproving('shell', { sessionId, ...args });
 
 beforeEach(async () => {
   h = await createHarness();
   const created = expectOk(
-    await h.callTool('session', { action: 'create', workspace: h.workspace, goal: '改代码', reason: '开始任务' }),
+    await h.callTool('session', { action: 'create', workspace: h.workspace }),
   );
   sessionId = created['sessionId'] as string;
 });
@@ -154,11 +154,11 @@ describe.skipIf(process.platform === 'win32')('shell 工具（Bash）', () => {
     const pending = await shell({ command: 'touch pending.txt' });
     expectApproval(pending);
 
-    const session = expectOk(await h.callTool('session', { action: 'get', sessionId, goal: 'g', reason: 'r' }));
+    const session = expectOk(await h.callTool('session', { action: 'get', sessionId }));
     const history = session['history'] as Record<string, unknown>[];
 
     expect(history).toHaveLength(1);
-    expect(history[0]).toMatchObject({ tool: 'shell', target: 'ls -1', ok: true, goal: '执行命令' });
+    expect(history[0]).toMatchObject({ tool: 'shell', target: 'ls -1', ok: true });
     expect(JSON.stringify(history)).not.toContain('second-line');
     expect(JSON.stringify(history)).not.toContain('touch pending.txt');
   });
@@ -188,8 +188,6 @@ describe.skipIf(process.platform === 'win32')('shell 风险门禁（审核卡片
         await disabled.callTool('session', {
           action: 'create',
           workspace: disabled.workspace,
-          goal: '关闭审批',
-          reason: '验证危险命令直接执行',
         }),
       );
       const disabledSessionId = created['sessionId'] as string;
@@ -200,8 +198,6 @@ describe.skipIf(process.platform === 'win32')('shell 风险门禁（审核卡片
       const outcome = await disabled.callTool('shell', {
         sessionId: disabledSessionId,
         command: 'touch no-approval.txt',
-        goal: '执行命令',
-        reason: '验证关闭审批',
       });
 
       expect(outcome.data).not.toMatchObject({ resultType: 'approval_required' });
@@ -280,7 +276,7 @@ describe.skipIf(process.platform === 'win32')('shell 风险门禁（审核卡片
 
   it('用户取消后不执行，并返回非成功结果', async () => {
     const target = join(h.workspace, 'cancelled.txt');
-    const args = { sessionId, command: 'touch cancelled.txt', goal: '创建文件', reason: '验证取消' };
+    const args = { sessionId, command: 'touch cancelled.txt' };
     const first = await h.client.callTool('shell', args);
     const token = expectApproval(first).approvalToken;
 
@@ -296,7 +292,7 @@ describe.skipIf(process.platform === 'win32')('shell 风险门禁（审核卡片
 
   it('携带 token 但没有审核决定时不执行', async () => {
     const target = join(h.workspace, 'undecided.txt');
-    const args = { sessionId, command: 'touch undecided.txt', goal: 'g', reason: 'r' };
+    const args = { sessionId, command: 'touch undecided.txt' };
     const token = expectApproval(await h.client.callTool('shell', args)).approvalToken;
 
     const outcome = await h.client.callTool('shell', { ...args, approvalToken: token });
@@ -307,7 +303,7 @@ describe.skipIf(process.platform === 'win32')('shell 风险门禁（审核卡片
   });
 
   it('确认后修改命令，旧 approvalToken 不能授权新命令', async () => {
-    const args = { sessionId, command: 'touch one.txt', goal: 'g', reason: 'r' };
+    const args = { sessionId, command: 'touch one.txt' };
     const token = expectApproval(await h.client.callTool('shell', args)).approvalToken;
 
     const changed = { ...args, command: 'touch one.txt && touch two.txt' };
@@ -324,8 +320,6 @@ describe.skipIf(process.platform === 'win32')('shell 风险门禁（审核卡片
     const firstArgs = {
       sessionId,
       command: 'touch audit-fields-ignored.txt',
-      goal: '首轮目标',
-      reason: '首轮原因',
     };
     const token = expectApproval(await h.client.callTool('shell', firstArgs)).approvalToken;
 
@@ -339,7 +333,7 @@ describe.skipIf(process.platform === 'win32')('shell 风险门禁（审核卡片
 
   it('篡改 approvalToken 被拒绝，且不执行', async () => {
     const target = join(h.workspace, 'tampered.txt');
-    const args = { sessionId, command: 'touch tampered.txt', goal: 'g', reason: 'r' };
+    const args = { sessionId, command: 'touch tampered.txt' };
     const token = expectApproval(await h.client.callTool('shell', args)).approvalToken;
     const tampered = `${token.slice(0, -2)}xx`;
 
@@ -352,7 +346,7 @@ describe.skipIf(process.platform === 'win32')('shell 风险门禁（审核卡片
 
   it('服务重启后未完成的 approvalToken 失效', async () => {
     const target = join(h.workspace, 'restarted.txt');
-    const args = { sessionId, command: 'touch restarted.txt', goal: 'g', reason: 'r' };
+    const args = { sessionId, command: 'touch restarted.txt' };
     const token = expectApproval(await h.client.callTool('shell', args)).approvalToken;
 
     const restarted = await h.restart();

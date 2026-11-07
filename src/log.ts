@@ -74,7 +74,7 @@ const TOOL_VERBS: Record<string, string> = {
   fetch: 'Fetched',
 };
 
-const AUDIT_KEYS = new Set(['session', 'goal', 'reason']);
+const HIDDEN_KEYS = new Set(['session', 'goal', 'reason']);
 const TARGET_KEYS = new Set(['command', 'path', 'paths']);
 const OUTPUT_KEYS = new Set(['stdout', 'stderr']);
 const RESULT_KEYS = new Set(['result', 'risk']);
@@ -238,40 +238,23 @@ function segmentLines(segments: string[], columns: number, colors: boolean): str
   return lines;
 }
 
-function auditLines(entry: ToolLogEntry, columns: number, colors: boolean): string[] {
-  const fields = entry.fields ?? {};
-  const segments: string[] = [];
-  for (const key of ['goal', 'reason']) {
-    const value = fieldText(fields[key]);
-    if (value) segments.push(`${paint(key, { dim: true }, colors)} ${value}`);
-  }
-
-  // 没有 goal / reason 时整行审计头省略，不为只有 session 的空信息单独占一行
-  if (segments.length > 0) {
-    const session = fieldText(fields['session']);
-    if (session) segments.push(`${paint('session', { dim: true }, colors)} ${session}`);
-  }
-  return segmentLines(segments, columns, colors);
-}
-
-/** 审计头是否非空：只有 session 不算，避免每次调用都打一行无信息量的话。 */
-export function hasAuditInfo(entry: ToolLogEntry): boolean {
-  const fields = entry.fields ?? {};
-  return Boolean(fieldText(fields['goal']) || fieldText(fields['reason']));
-}
-
 function detailLines(entry: ToolLogEntry, columns: number, colors: boolean): string[] {
   const fields = entry.fields ?? {};
   const segments: string[] = [];
   for (const [key, raw] of Object.entries(fields)) {
-    if (AUDIT_KEYS.has(key) || TARGET_KEYS.has(key) || OUTPUT_KEYS.has(key) || RESULT_KEYS.has(key)) continue;
+    if (HIDDEN_KEYS.has(key) || TARGET_KEYS.has(key) || OUTPUT_KEYS.has(key) || RESULT_KEYS.has(key)) continue;
     const value = fieldText(raw);
     if (value) segments.push(`${paint(key, { dim: true }, colors)} ${value}`);
   }
   return segmentLines(segments, columns, colors);
 }
 
-function outputLines(entry: ToolLogEntry, columns: number, colors: boolean): string[] {
+function outputLines(
+  entry: ToolLogEntry,
+  columns: number,
+  colors: boolean,
+  mode: 'default' | 'compact' | 'full' = 'default',
+): string[] {
   const fields = entry.fields ?? {};
   const lines: string[] = [];
 
@@ -285,30 +268,36 @@ function outputLines(entry: ToolLogEntry, columns: number, colors: boolean): str
     const clean = sanitizeTerminalText(raw).replace(/\r\n?/g, '\n').replace(/\s+$/, '');
     if (!clean) continue;
 
-    const truncated = clean.length > STDOUT_PREVIEW_LENGTH;
-    const preview = truncated ? clean.slice(0, STDOUT_PREVIEW_LENGTH) : clean;
-    const wrapped = wrapToWidth(preview, Math.max(8, columns - 4));
-    const shown = wrapped.slice(0, OUTPUT_PREVIEW_LINES);
+    const charLimit = mode === 'compact' ? 200 : STDOUT_PREVIEW_LENGTH;
+    const firstLines = mode === 'compact' ? clean.split('\n').slice(0, 2).join('\n') : clean;
+    const truncated = mode !== 'full' && (firstLines.length < clean.length || firstLines.length > charLimit);
+    const preview = mode === 'full' ? firstLines : firstLines.slice(0, charLimit);
+    const wrapWidth = Math.max(8, columns - 4 - (mode === 'compact' ? 4 : 0));
+    const wrapped = wrapToWidth(preview, wrapWidth);
+    const shown = mode === 'full' ? wrapped : wrapped.slice(0, mode === 'compact' ? 2 : OUTPUT_PREVIEW_LINES);
     const connector = paint(key === 'stderr' ? '!' : '└', { dim: true }, colors);
+    const rows = shown.map((line, index) => `${index === 0 ? `  ${connector} ` : '    '}${paint(line, style, colors)}`);
+    const omittedLines = wrapped.length - shown.length;
+    const omittedChars = clean.length - preview.length;
 
-    lines.push(`  ${connector} ${paint(shown[0] ?? '', style, colors)}`);
-    for (const line of shown.slice(1)) lines.push(`    ${paint(line, style, colors)}`);
-
-    // 短行输出即使未超字符上限也会展开成几百行，所以行数也要单独截断
-    const omittedLines = wrapped.length - OUTPUT_PREVIEW_LINES;
-    const omittedChars = clean.length - STDOUT_PREVIEW_LENGTH;
-    if (omittedLines > 0) {
+    if (mode === 'compact' && (truncated || omittedLines > 0)) {
+      const last = rows.pop() ?? `  ${connector} `;
+      const truncation = ` ${paint('...', { dim: true }, colors)}`;
+      rows.push(`${last}${truncation}`);
+    } else if (mode === 'default' && omittedLines > 0) {
       const tail = truncated ? `（另有 ${omittedChars} 字符未展开）` : '';
-      lines.push(`    ${paint(`… 共 ${wrapped.length} 行，省略 ${omittedLines} 行${tail}`, { dim: true }, colors)}`);
-    } else if (truncated) {
-      lines.push(`    ${paint(`… 省略 ${omittedChars} 字符`, { dim: true }, colors)}`);
+      rows.push(`    ${paint(`… 共 ${wrapped.length} 行，省略 ${omittedLines} 行${tail}`, { dim: true }, colors)}`);
+    } else if (mode === 'default' && truncated) {
+      rows.push(`    ${paint(`… 省略 ${omittedChars} 字符`, { dim: true }, colors)}`);
     }
+
+    lines.push(...rows);
   }
 
   return lines;
 }
 
-function statusLines(entry: ToolLogEntry, phase: CardPhase, columns: number, colors: boolean): string[] {
+function statusLines(entry: ToolLogEntry, phase: CardPhase, columns: number, colors: boolean, includeCallId = false): string[] {
   const duration = entry.ms === undefined ? undefined : formatDuration(entry.ms);
   const slow = entry.ms !== undefined && entry.ms >= SLOW_MS;
   const durationText = duration === undefined ? '' : paint(duration, slow ? { color: '33', bold: true } : { dim: true }, colors);
@@ -320,6 +309,7 @@ function statusLines(entry: ToolLogEntry, phase: CardPhase, columns: number, col
     const line = [
       `  ${paint('!', { color: '33', bold: true }, colors)}`,
       paint(label, { color: '33', bold: true }, colors),
+      ...(includeCallId ? [`#${entry.id}`] : []),
       ...(risk ? [`· ${risk}`] : []),
     ].join(' ');
     return wrapToWidth(truncate(line), columns);
@@ -327,12 +317,12 @@ function statusLines(entry: ToolLogEntry, phase: CardPhase, columns: number, col
 
   if (phase === 'fail') {
     const error = paint(entry.error ?? 'unknown error', { color: '31' }, colors);
-    const prefix = durationText ? `${durationText} · ` : '';
-    return wrapToWidth(`  ${paint('✗', { color: '31', bold: true }, colors)} ${prefix}${error}`, columns);
+    const prefix = [includeCallId ? `#${entry.id}` : undefined, durationText].filter((part): part is string => Boolean(part)).join(' · ');
+    return wrapToWidth(`  ${paint('✗', { color: '31', bold: true }, colors)} ${prefix ? `${prefix} · ` : ''}${error}`, columns);
   }
 
   const result = fieldText(entry.fields?.['result']);
-  const parts = [durationText, result].filter((part): part is string => Boolean(part));
+  const parts = [includeCallId ? `#${entry.id}` : undefined, durationText, result].filter((part): part is string => Boolean(part));
   const suffix = parts.length > 0 ? ` ${parts.join(' · ')}` : '';
   return wrapToWidth(`  ${paint('✓', { color: '32', bold: true }, colors)}${suffix}`, columns);
 }
@@ -348,7 +338,6 @@ function renderBlock(
   const lines: string[] = [];
   if (includeHeader) {
     lines.push(
-      ...auditLines(entry, columns, colors),
       ...titleLine(entry, columns, colors, showWorkspace).split('\n'),
       ...detailLines(entry, columns, colors),
     );
@@ -363,6 +352,10 @@ export interface RenderToolOptions {
   colors?: boolean;
   /** 在标题行标出 workspace 归属，用于多 workspace 的观测日志 */
   showWorkspace?: boolean;
+  /** 紧凑实时流：缩短成功输出预览。 */
+  compact?: boolean;
+  /** 同编号的调用开始标题已显示时，完成记录省略重复标题。 */
+  omitTitle?: boolean;
 }
 
 /** 把一条观测记录渲染成终端卡片；`logs` 命令复用它。 */
@@ -374,7 +367,27 @@ export function renderToolEntry(entry: ToolLogEntry, opts: RenderToolOptions = {
   if (entry.phase === 'approved' || entry.phase === 'declined') {
     return [progressLine(entry, colors, columns)];
   }
-  if (entry.phase === 'call') return titleLine(entry, columns, colors, showWorkspace).split('\n');
+  if (opts.compact && (entry.phase === 'call' || entry.phase === 'done')) {
+    if (entry.phase === 'call') return [titleLine(entry, columns, colors, showWorkspace)];
+    const outputMode = entry.tool === 'report' ? 'full' : 'compact';
+    const id = `  #${entry.id}`;
+    // 编号拼在截断后的标题后面会超出终端宽度折行；先按剩余列宽截断标题
+    const title = `${titleLine(entry, Math.max(8, columns - displayWidth(id)), colors, showWorkspace)}${id}`;
+    return [
+      ...(opts.omitTitle ? [] : [title]),
+      ...outputLines(entry, columns, colors, outputMode),
+      ...statusLines(entry, 'done', columns, colors, opts.omitTitle),
+    ];
+  }
+  // call 只占一行，编号留给完成/失败行：标题已按列宽截断，再拼编号会超出终端宽度折行
+  if (entry.phase === 'call') return [titleLine(entry, columns, colors, showWorkspace)];
+  if (opts.omitTitle) {
+    return [
+      ...detailLines(entry, columns, colors),
+      ...outputLines(entry, columns, colors),
+      ...statusLines(entry, entry.phase, columns, colors, true),
+    ];
+  }
   return renderBlock(entry, entry.phase, columns, colors, true, showWorkspace);
 }
 
@@ -391,13 +404,6 @@ export function createLogger(opts: LoggerOptions = {}): Logger {
   const columns = opts.columns !== undefined ? clamp(opts.columns) : defaultColumns();
 
   const pendingCalls = new Map<number, ToolLogEntry>();
-  let needsSeparator = false;
-
-  const beginBlock = (separate = true): void => {
-    if (!separate || !needsSeparator) return;
-    observationSink('\n');
-    needsSeparator = false;
-  };
 
   return {
     level,
@@ -408,11 +414,10 @@ export function createLogger(opts: LoggerOptions = {}): Logger {
       const phase = entry.phase;
 
       if (phase === 'call') {
+        opts.record?.(entry);
         pendingCalls.set(entry.id, entry);
         if (observationLevel === 'debug') {
-          beginBlock(hasAuditInfo(entry));
           for (const line of [
-            ...auditLines(entry, columns, colors),
             titleLine(entry, columns, colors),
             ...detailLines(entry, columns, colors),
           ]) {
@@ -422,20 +427,16 @@ export function createLogger(opts: LoggerOptions = {}): Logger {
         return;
       }
 
-      // call 阶段只是结果卡片的标题，不单独留存
       opts.record?.(entry);
 
       if (phase === 'approved' || phase === 'declined') {
         observationSink(`${progressLine(entry, colors, columns)}\n`);
-        needsSeparator = true;
         return;
       }
 
       const hadPendingCall = pendingCalls.delete(entry.id);
       const includeHeader = observationLevel !== 'debug' || !hadPendingCall;
-      beginBlock(includeHeader && hasAuditInfo(entry));
       for (const line of renderBlock(entry, phase, columns, colors, includeHeader)) observationSink(`${line}\n`);
-      needsSeparator = true;
     },
     event(name, fields, eventLevel = 'info') {
       if (level === 'off') return;

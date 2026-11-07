@@ -87,7 +87,7 @@ describe('观测日志记录', () => {
     }
   });
 
-  it('logs 只在带 goal/reason 的记录前插空行', async () => {
+  it('logs 不渲染 goal/reason，且记录间不插空行', async () => {
     const home = await mkdtemp(join(tmpdir(), 'mcpx-lite-observation-'));
 
     try {
@@ -100,9 +100,8 @@ describe('观测日志记录', () => {
       const text = stripAnsi(out.join(''));
 
       expect(text.startsWith('• Skills  list')).toBe(true);
-      const auditIndex = text.indexOf('goal 读文件');
-      expect(auditIndex).toBeGreaterThan(2);
-      expect(text.slice(auditIndex - 4, auditIndex - 2)).toBe('\n\n');
+      expect(text).not.toContain('goal 读文件');
+      expect(text).not.toContain('\n\n');
     } finally {
       await rm(home, { recursive: true, force: true });
     }
@@ -117,7 +116,7 @@ describe('观测日志记录', () => {
     expect(lines[0]).toContain('\u001b[');
   });
 
-  it('logs 命令按 workspace 过滤，并按终端能力着色', async () => {
+  it('logs 不显示 workspace 路径但仍可过滤，并按终端能力着色', async () => {
     const home = await mkdtemp(join(tmpdir(), 'mcpx-lite-observation-'));
     const workspaceA = join(home, 'workspace-a');
     const workspaceB = join(home, 'workspace-b');
@@ -133,8 +132,8 @@ describe('观测日志记录', () => {
 
       const all: string[] = [];
       await runLogsCommand({ home, out: (chunk) => void all.push(chunk), isTty: true });
-      expect(stripAnsi(all.join(''))).toContain(workspaceA);
-      expect(stripAnsi(all.join(''))).toContain(resolvedB);
+      expect(stripAnsi(all.join(''))).not.toContain(workspaceA);
+      expect(stripAnsi(all.join(''))).not.toContain(resolvedB);
       expect(all.join('')).not.toContain('\n\n');
       expect(all.join('')).toContain('\u001b[');
 
@@ -142,7 +141,7 @@ describe('观测日志记录', () => {
       await runLogsCommand({ home, workspace: workspaceB, out: (chunk) => void onlyB.push(chunk), isTty: false });
       const onlyBText = stripAnsi(onlyB.join(''));
       expect(onlyBText).toContain('• Read  b.ts');
-      expect(onlyBText).toContain(resolvedB);
+      expect(onlyBText).not.toContain(resolvedB);
       expect(onlyBText).not.toContain('• Skills');
       expect(onlyB.join('')).not.toContain('\u001b[');
 

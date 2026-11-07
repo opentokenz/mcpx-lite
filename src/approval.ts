@@ -18,7 +18,7 @@ export const APPROVAL_INPUT_FIELDS = {
 export type ApprovalRisk = 'dangerous' | 'unknown';
 export type ApprovalDecision = 'approve' | 'cancel';
 
-/** 绑进 approval token 的最小事实：换 session / 换工具 / 换业务参数都必须重新审核；goal / reason 仅用于审计，不参与授权比对。 */
+/** 绑进 approval token 的最小事实：换 session / 换工具 / 换业务参数都必须重新审核。 */
 export interface ApprovalState {
   v: 1;
   sessionId: string;
@@ -120,7 +120,7 @@ export function createApprovalCodec(opts: { ttlSeconds?: number; enabled?: boole
   };
 }
 
-/** 参数摘要：用于把 approval token 绑定到具体调用参数（goal / reason 与审批字段不参与）。 */
+/** 参数摘要：用于把 approval token 绑定到具体调用参数；审批决策字段不参与。 */
 export function hashArgs(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 32);
 }
@@ -140,7 +140,7 @@ export interface ApprovalPrompt {
  * 普通 tool-result 审批门禁：
  * - 首轮 → 签发一次性随机 approvalToken，返回 approval_required 审核卡片，不执行副作用。
  * - 用户取消 → 校验 token 后消费并拒绝执行。
- * - 用户确认 → token 必须与 session / tool / 业务参数匹配；goal / reason 可变化或省略，消费后才允许继续执行。
+ * - 用户确认 → token 必须与 session / tool / 业务参数匹配，消费后才允许继续执行。
  *
  * 这个流程不依赖 MCP elicitation / input_required，因此可穿过不支持 MRTR 的客户端桥接层。
  */

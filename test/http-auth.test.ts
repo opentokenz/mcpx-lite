@@ -61,7 +61,7 @@ describe('/mcp Bearer 鉴权', () => {
 
     try {
       const client = createHttpClient(server.origin, { authorization: `Bearer ${TOKEN}` });
-      expect(await client.listTools()).toHaveLength(9);
+      expect(await client.listTools()).toHaveLength(10);
     } finally {
       await server.close();
     }
@@ -86,7 +86,7 @@ describe('/mcp Bearer 鉴权', () => {
 
     try {
       const client = createHttpClient(server.origin);
-      expect(await client.listTools()).toHaveLength(9);
+      expect(await client.listTools()).toHaveLength(10);
     } finally {
       await server.close();
     }
@@ -98,7 +98,7 @@ describe('/mcp Bearer 鉴权', () => {
     try {
       await postMcp(server.origin);
       const client = createHttpClient(server.origin, { authorization: `Bearer ${TOKEN}` });
-      expect(await client.listTools()).toHaveLength(9);
+      expect(await client.listTools()).toHaveLength(10);
 
       expect(h.logs.join('\n')).not.toContain(TOKEN);
     } finally {

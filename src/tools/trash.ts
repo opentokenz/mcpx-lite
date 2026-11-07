@@ -2,32 +2,22 @@ import { lstat } from 'node:fs/promises';
 import * as z from 'zod/v4';
 import { APPROVAL_INPUT_FIELDS, enforceApproval, hashArgs, type ApprovalCodec } from '../approval.js';
 import { errorMessage, ToolError } from '../errors.js';
-import { defineTool, withGoalReason, type ToolDef } from '../registry.js';
+import { DEFAULT_PROMPTS } from '../prompts.js';
+import { defineTool, type ToolDef } from '../registry.js';
 import { isPathWithin, resolvePath } from '../session.js';
 import type { TrashBackend } from '../trash.js';
 
-export const trashSchema = withGoalReason({
+export const trashSchema = z.object({
   sessionId: z.string().min(1).describe('session create 返回的会话 id'),
   paths: z.array(z.string().min(1)).min(1).max(100).describe('要移动到系统回收站的文件/目录路径'),
   ...APPROVAL_INPUT_FIELDS,
 });
 
-export const TRASH_DESCRIPTION = `将文件或目录移动到系统回收站。
-
-用途：可恢复地移除文件/目录，替代常见 rm 场景。所有调用都必须经过用户确认。
-参数：
-- sessionId：必填
-- paths：1-100 个路径；相对路径基于 session.workspace 解析
-- goal / reason：可选审计字段；提供时写入 session history
-
-示例：
-{ "sessionId": "ses_ab12cd34ef56", "paths": ["tmp", "old.txt"] }`;
-
 export function createTrashTool(approvals: ApprovalCodec, backend: TrashBackend): ToolDef {
   return defineTool({
     name: 'trash',
     title: 'Trash（移入回收站）',
-    description: TRASH_DESCRIPTION,
+    description: DEFAULT_PROMPTS.tools.trash,
     schema: trashSchema,
     annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
     requiresSession: true,

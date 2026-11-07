@@ -13,13 +13,13 @@ const outsideFile = (name: string) => join(h.workspace, '..', outsideDir(), name
 async function start(): Promise<void> {
   h = await createHarness();
   const created = expectOk(
-    await h.callTool('session', { action: 'create', workspace: h.workspace, goal: '改代码', reason: '开始任务' }),
+    await h.callTool('session', { action: 'create', workspace: h.workspace }),
   );
   sessionId = created['sessionId'] as string;
 }
 
 const read = (args: Record<string, unknown>) =>
-  h.callTool('read', { sessionId, goal: '读文件', reason: '需要看内容', ...args });
+  h.callTool('read', { sessionId, ...args });
 
 beforeEach(start);
 afterEach(async () => {
@@ -133,14 +133,12 @@ describe('read 工具', () => {
     await writeFile(join(h.workspace, 'note.md'), '# hi\n', 'utf8');
     expectOk(await read({ path: 'note.md' }));
 
-    const session = expectOk(await h.callTool('session', { action: 'get', sessionId, goal: 'g', reason: 'r' }));
+    const session = expectOk(await h.callTool('session', { action: 'get', sessionId }));
     const history = session['history'] as Record<string, unknown>[];
 
     expect(history[0]).toMatchObject({
       tool: 'read',
       target: join(h.workspace, 'note.md'),
-      goal: '读文件',
-      reason: '需要看内容',
       ok: true,
     });
     expect(JSON.stringify(history)).not.toContain('# hi');

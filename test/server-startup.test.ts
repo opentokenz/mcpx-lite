@@ -219,7 +219,7 @@ describe('source runtime entry', () => {
 
       // 已配置 token，但 --no-auth 应跳过校验
       const client = createHttpClient(`http://127.0.0.1:${port}`);
-      expect(await client.listTools()).toHaveLength(9);
+      expect(await client.listTools()).toHaveLength(10);
 
       const log = await readFile(join(home, 'daemon.log'), 'utf8');
       expect(log).toContain('auth-disabled');

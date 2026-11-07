@@ -36,12 +36,15 @@ pnpm start -- --stop
 | 工具 | 用途 |
 | --- | --- |
 | `session` | 创建、恢复和查看会话 |
+| `report` | 向用户汇报进度（长任务建议至少每 60 秒一次） |
 | `skills` | 查找 Skill 并按需读取正文 |
 | `mcp_tool` | 查看配置、连接并调用下游 MCP 服务 |
 | `read` / `write` / `edit` | 读取和修改文件 |
 | `trash` | 将文件或目录移入系统回收站 |
 | `shell` | 在本机执行命令 |
 | `fetch` | 以 base64 内联把本机文件交付给客户端 |
+
+所有工具不再接受 `goal` / `reason` 审计入参；新生成的日志和 session history 不再记录这些字段。该 MCP 工具接口变更可能要求客户端刷新工具 schema。
 
 ## 安全与审批
 
@@ -76,7 +79,9 @@ mcpx-lite --no-auth                      # 即使配置了 token 也跳过鉴权
 | 普通日志 | 启动、HTTP 请求、工具错误等事件行 | stderr | 纯文本 |
 | 观测日志 | 工具调用卡片：目标、结果、耗时、审批 | stdout | 仅在 TTY 着色 |
 
-单条 stdout / stderr 预览最多保留 12 行且不超过 800 字符，超出时在末尾标注省略行数或字符数。
+前台观测卡片的 stdout / stderr 预览最多保留 12 行且不超过 800 字符。`logs -f` 使用紧凑视图：一般成功调用的每路 stdout / stderr 最多显示 2 行且 200 字符，超出时以 `...` 结尾；`report` 汇报文本例外，完整显示并按终端宽度换行。调用标题只在开始时显示一次，完成行保留结果、状态和编号，不重复显示工作目录（`-w` 过滤仍可用）；失败和审批保留展开信息。
+
+`report` 汇报文本会在观测开启时完整写入 `observation.jsonl` 并在 `logs -f` 完整显示；当 `MCPX_LITE_OBS=off` 时，普通观测记录和汇报都不保存，但汇报工具仍会向 Agent 返回文本。汇报内容可能包含敏感信息，请勿提交密码或令牌；服务不会自动脱敏。
 
 ```bash
 pnpm start 2>/dev/null   # 只看观测卡片
@@ -104,9 +109,10 @@ pnpm start -- logs -w ~/proj/a -f           # 只看该目录，持续追踪
 | `MCPX_LITE_HOME` | `~/.mcpx-lite` | Session 与后台运行数据目录 |
 | `MCPX_LITE_GLOBAL_SKILLS` | `~/.agents/skills` | 全局 Skill 目录 |
 | `MCPX_LITE_LOG` | `debug` | 普通日志级别：`debug`、`info` 或 `off` |
-| `MCPX_LITE_OBS` | `debug` | 观测日志级别：`debug`、`info` 或 `off` |
+| `MCPX_LITE_OBS` | `debug` | 观测日志级别：`debug`、`info` 或 `off`；设为 `off` 时不保存普通观测记录或进度汇报 |
 | `MCPX_LITE_APPROVALS` | `on` | 设为 `off` 关闭审批 |
 | `MCPX_LITE_AUTH_TOKEN` | 未设置 | `/mcp` 的 Bearer token；未设置时读取 `~/.mcpx-lite/auth.json` |
+| `MCPX_LITE_PROMPTS` | `~/.mcpx-lite/prompts.json` | 提示词配置文件路径 |
 
 下游 MCP 服务可配置在 `~/.agents/mcp.json`，或项目 workspace 下的 `.mcp.json`。同名项目配置覆盖全局配置；项目配置首次连接前需要审批。示例：
 
@@ -123,6 +129,30 @@ pnpm start -- logs -w ~/proj/a -f           # 只看该目录，持续追踪
 ```
 
 配置支持 stdio 和 Streamable HTTP；只展开 `${NAME}` 环境变量，不执行 Shell 表达式。密钥不会显示在配置摘要或日志中。
+
+## 提示词配置
+
+`session create` 返回的网关提示词、MCP `initialize` 的 `instructions`，以及 10 个工具的 `description`，都来自同一份 JSON。默认内容随仓库提供为 `prompts.json`，安装时复制到 `~/.mcpx-lite/prompts.json`；目标文件已存在时保持原样，不覆盖用户修改。
+
+```json
+{
+  "instructions": {
+    "common": ["所有模式共用的段落"],
+    "approvalsOn": ["审批开启时追加的段落"],
+    "approvalsOff": ["审批关闭时追加的段落"]
+  },
+  "tools": {
+    "read": "替换 read 工具的完整描述",
+    "shell": ["也可以写成数组", "输出时按换行拼接"]
+  }
+}
+```
+
+- 只写要覆盖的字段即可，其余沿用内置默认值；`instructions` 按 `common` / `approvalsOn` / `approvalsOff` 整段替换，不做逐行合并。
+- 每段可以是字符串或字符串数组；数组按换行拼接，便于在 JSON 里逐行维护。
+- `tools` 的键是工具名：`session`、`report`、`skills`、`mcp_tool`、`read`、`write`、`edit`、`trash`、`shell`、`fetch`。
+- 未知字段或未知工具名会让服务拒绝启动，避免拼写错误静默失效。
+- 服务启动时读取一次，改完需要重启；`MCPX_LITE_PROMPTS` 可指向其他文件。
 
 ## 文件交付
 
