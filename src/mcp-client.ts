@@ -15,6 +15,7 @@ import type { ManagedMcpConnection } from './mcp-manager.js';
 import { buildWindowsBatchLaunch } from './windows-runtime.js';
 
 export interface McpClientAdapter {
+  onClose?(callback: () => void): void;
   connect(transport: unknown): Promise<void>;
   close(): Promise<void>;
   getServerCapabilities(): unknown;
@@ -79,10 +80,17 @@ export async function createMcpConnection(
     });
   }
 
-  await client.connect(transport);
+  let closed = false;
+  client.onClose?.(() => { closed = true; });
+  try { await client.connect(transport); }
+  catch (error) {
+    await client.close().catch(() => {});
+    throw error;
+  }
 
   return {
     client,
+    isClosed: () => closed,
     info: () => ({
       protocolVersion: client.getNegotiatedProtocolVersion(),
       serverInfo: client.getServerVersion(),
@@ -120,6 +128,7 @@ function manualInputRequiredCallOptions(
 
 function adaptClient(client: Client): McpClientAdapter {
   return {
+    onClose: callback => { client.onclose = callback; },
     connect: (transport) => client.connect(transport as Transport),
     close: () => client.close(),
     getServerCapabilities: () => client.getServerCapabilities(),

@@ -31,12 +31,12 @@ const MCP_ACTIONS = [
 ] as const;
 
 export const mcpToolSchema = z.object({
-  action: z.enum(MCP_ACTIONS),
-  sessionId: z.string().min(1),
-  server: z.string().min(1).optional(),
-  name: z.string().min(1).optional(),
-  arguments: z.record(z.string(), z.unknown()).optional(),
-  uri: z.string().min(1).optional(),
+  action: z.enum(MCP_ACTIONS).describe('list/status without connecting; inspect before call; reload after failed connection'),
+  sessionId: z.string().min(1).describe('existing session; determines project config and approval scope'),
+  server: z.string().min(1).optional().describe('configured server name from list'),
+  name: z.string().min(1).optional().describe('discovered tool or prompt name from inspect'),
+  arguments: z.record(z.string(), z.unknown()).optional().describe('arguments matching the discovered downstream schema; do not guess'),
+  uri: z.string().min(1).optional().describe('resource URI for read_resource'),
   ...APPROVAL_INPUT_FIELDS,
 });
 

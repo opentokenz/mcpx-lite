@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { spawn } from 'node:child_process';
@@ -53,7 +53,61 @@ describe('source runtime entry', () => {
     }
   });
 
-  it('starts in the background, replaces the previous runtime, and stops it through --stop', async () => {
+  it.skipIf(!process.env['MCPX_LITE_BINARY'] || process.platform === 'win32')('recovers completed operation metadata and refuses replay after an actual runtime crash', async () => {
+    const temp = await mkdtemp(join(tmpdir(), 'mcpx-lite-binary-recovery-'));
+    const home = join(temp, 'home');
+    const port = await availablePort();
+    const env: NodeJS.ProcessEnv = { ...process.env, MCPX_LITE_HOME: home, MCPX_LITE_GLOBAL_SKILLS: join(temp, 'skills'),
+      MCPX_LITE_PORT: String(port), MCPX_LITE_APPROVALS: 'off', MCPX_LITE_OBS: 'off', MCPX_LITE_LOG: 'off' };
+    const launch = () => spawn(env['MCPX_LITE_BINARY']!, [], { env, stdio: 'ignore' });
+    let child = launch();
+    let closed = new Promise<void>(resolve => child.once('close', () => resolve()));
+    try {
+      await waitForServer(port, child, () => '');
+      const client = createHttpClient(`http://127.0.0.1:${port}`);
+      const sessionId = (await client.callTool('session', { action: 'create', workspace: temp })).data as { sessionId: string };
+      const sid = sessionId.sessionId;
+      const completed = { sessionId: sid, action: 'run', operationId: 'complete-before-crash', command: 'printf x >> completed-count' };
+      expect((await client.callTool('shell', completed)).data).toMatchObject({ status: 'succeeded' });
+      const busy = { sessionId: sid, action: 'run', operationId: 'busy-before-restart', command: 'sleep 8', waitMs: 0 };
+      expect((await client.callTool('shell', busy)).data).toMatchObject({ status: 'running' });
+      const live = await runBinaryCli(['logs', '--active', '--json'], env);
+      expect(JSON.parse(live.stdout)).toMatchObject({ state: 'running', details: { activeOperations: [
+        expect.objectContaining({ operationId: busy.operationId, recoverable: true, sessionId: sid }),
+      ] } });
+      const denied = await runBinaryCli(['--stop'], env);
+      expect(denied.code).not.toBe(0);
+      expect(denied.stderr).toMatch(/Runtime busy/);
+      const restartDenied = await runBinaryCli(['--daemon', '--restart'], env);
+      expect(restartDenied.code).not.toBe(0);
+      expect((await client.callTool('shell', { sessionId: sid, action: 'cancel', operationId: busy.operationId })).data).toMatchObject({ status: 'cancelled' });
+      const pending = { sessionId: sid, action: 'run', operationId: 'pending-before-crash', command: 'printf x >> pending-count; sleep 2', waitMs: 0 };
+      expect((await client.callTool('shell', pending)).data).toMatchObject({ status: 'running' });
+      for (let i = 0; i < 100; i++) {
+        if (await readFile(join(temp, 'pending-count'), 'utf8').catch(() => '') === 'x') break;
+        await delay(10);
+      }
+      expect(await readFile(join(temp, 'pending-count'), 'utf8')).toBe('x');
+      // Only the isolated fixture process is killed. Its short-lived child may outlive it.
+      child.kill('SIGKILL');
+      await closed;
+      child = launch();
+      closed = new Promise<void>(resolve => child.once('close', () => resolve()));
+      await waitForServer(port, child, () => '');
+      expect((await client.callTool('shell', completed)).data).toMatchObject({ status: 'succeeded', outputAvailable: false });
+      expect((await client.callTool('shell', pending)).data).toMatchObject({ status: 'unknown', nextAction: 'inspect_side_effects' });
+      expect(await readFile(join(temp, 'completed-count'), 'utf8')).toBe('x');
+      expect(await readFile(join(temp, 'pending-count'), 'utf8')).toBe('x');
+      await expect(readFile(join(home, 'observation.jsonl'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+      await closed;
+      await delay(2100);
+      await rm(temp, { recursive: true, force: true });
+    }
+  }, 15000);
+
+  it('starts in the background, refuses implicit replacement, and explicitly restarts when idle', async () => {
     const temp = await mkdtemp(join(tmpdir(), 'mcpx-lite-daemon-'));
     const home = join(temp, 'home');
     const port = await availablePort();
@@ -72,7 +126,28 @@ describe('source runtime entry', () => {
       activePid = firstState.pid;
       await waitForEndpoint(port);
 
-      const second = await runCli(['--daemon', '-p', String(port)], env);
+      const duplicate = await runCli(['--daemon', '-p', String(port)], env);
+      expect(duplicate.code).not.toBe(0);
+      expect((await readRuntimeState(home)).pid).toBe(firstState.pid);
+      const status = await runCli(['status', '--json'], env);
+      expect(JSON.parse(status.stdout)).toMatchObject({ state: 'running', pid: firstState.pid,
+        details: { activeCalls: 0, draining: false, activeOperations: [] } });
+      const doctor = await runCli(['doctor', '--json'], env);
+      expect(JSON.parse(doctor.stdout)).toMatchObject({ healthy: true });
+      expect(status.stdout).not.toContain('controlPort');
+      expect(status.stdout).not.toContain('"token"');
+      const client = createHttpClient(`http://127.0.0.1:${port}`);
+      const created = await client.callTool('session', { action: 'create', workspace: temp });
+      const sessionId = (created.data as { sessionId: string }).sessionId;
+      const request = await client.callTool('shell', { sessionId,
+        command: process.platform === 'win32' ? 'New-Item -ItemType File pending.txt' : 'touch pending.txt' });
+      expect(request.data).toMatchObject({ approvalRequired: true });
+      const busy = await runCli(['status', '--json'], env);
+      expect(JSON.parse(busy.stdout).details.pendingApprovals).toBe(1);
+      expect((await runCli(['--stop'], env)).code).not.toBe(0);
+      // Closing the logical fixture session revokes its pending approval.
+      expect((await client.callTool('session', { action: 'close', sessionId })).isError).toBe(false);
+      const second = await runCli(['--daemon', '--restart', '-p', String(port)], env);
       expect(second.code).toBe(0);
       const secondState = await readRuntimeState(home);
       expect(secondState.pid).not.toBe(firstState.pid);
@@ -125,6 +200,13 @@ describe('source runtime entry', () => {
     const home = join(temp, 'home');
     const workspace = join(temp, 'workspace');
     await mkdir(workspace, { recursive: true });
+    if (process.platform !== 'win32') {
+      await mkdir(home, { recursive: true });
+      for (const name of ['daemon.log', 'observation.log']) {
+        await writeFile(join(home, name), 'legacy fixture\n');
+        await chmod(join(home, name), 0o644);
+      }
+    }
     const port = await availablePort();
     const env = {
       ...process.env,
@@ -157,6 +239,16 @@ describe('source runtime entry', () => {
       const observation = await readFile(join(home, 'observation.log'), 'utf8');
       expect(observation).toContain('• Skills');
       expect(observation).not.toContain('event listening');
+
+      if (process.platform !== 'win32') {
+        const names = await readdir(home);
+        for (const name of ['daemon.log', 'observation.log']) {
+          expect((await stat(join(home, name))).mode & 0o777).toBe(0o600);
+          const archived = names.find(file => file.startsWith(name + '.legacy-'));
+          expect(archived).toBeTruthy();
+          expect(await readFile(join(home, archived!), 'utf8')).toBe('legacy fixture\n');
+        }
+      }
 
       const resolvedWorkspace = await realpath(workspace);
       const records = await readObservationRecords(home, { workspace: resolvedWorkspace });

@@ -46,6 +46,11 @@ describe('createInstructions', () => {
     const instructions = createInstructions(DEFAULT_PROMPTS, false);
 
     expect(instructions).toContain('Approvals are off');
+    expect(instructions).toContain('Obtain explicit user consent');
+    expect(instructions).toContain('Never bypass a gate');
+    expect(instructions).toContain('caller-generated operationId');
+    expect(instructions).toContain('AGENTS.md');
+    expect(instructions).toContain('Chat messages alone');
     expect(instructions).not.toMatch(/let the user (choose|decide)|explain to the user/);
     expect(instructions).toContain('not a sandbox');
   });
@@ -129,6 +134,23 @@ describe('提示词注入', () => {
     } finally {
       await harness.cleanup();
     }
+  });
+
+  it('published tool descriptions and managed schema expose conditional gates and recovery', async () => {
+    const harness = await createHarness({ approvalsEnabled: false });
+    try {
+      const tools = await harness.listTools();
+      const shell = tools.find(tool => tool.name === 'shell')!;
+      expect(shell.description).toContain('PREFERRED: managed run');
+      expect(shell.description).toContain('When approvals enabled');
+      expect(shell.description).toContain('never automatically replay');
+      expect(shell.inputSchema.properties).toHaveProperty('operationId');
+      expect(shell.inputSchema.properties).toHaveProperty('waitMs');
+      const trash = tools.find(tool => tool.name === 'trash')!;
+      expect(trash.description).toContain('when server approvals are enabled');
+      const report = tools.find(tool => tool.name === 'report')!;
+      expect(report.description).toContain('before the first work batch');
+    } finally { await harness.cleanup(); }
   });
 
   it('session create 与 tools/list 都使用注入的提示词', async () => {

@@ -1,4 +1,4 @@
-import { writeFileSync } from 'node:fs';
+import { appendFileSync, writeFileSync } from 'node:fs';
 import { McpServer, inputRequired } from '@modelcontextprotocol/server';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import * as z from 'zod/v4';
@@ -49,6 +49,15 @@ serveStdio(() => {
       return { content: [{ type: 'text', text: 'mutated:' + value }] };
     },
   );
+
+  server.registerTool('disconnect_after_mutation', {
+    description: 'Fixture: write a marker, then close before replying',
+    inputSchema: z.object({}),
+    annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+  }, async () => {
+    if (process.env.FIXTURE_MUTATION_MARKER) appendFileSync(process.env.FIXTURE_MUTATION_MARKER, 'x');
+    process.exit(0);
+  });
 
   server.registerTool(
     'unannotated',

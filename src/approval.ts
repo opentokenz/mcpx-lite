@@ -8,11 +8,11 @@ export const APPROVAL_INPUT_FIELDS = {
     .string()
     .min(1)
     .optional()
-    .describe('one-time token from the approval card; pass it back unchanged only after the user has decided'),
+    .describe('one-time token from approval_required; pass it back unchanged with the original business arguments and the actual user decision'),
   approvalDecision: z
     .enum(['approve', 'cancel'])
     .optional()
-    .describe("the user's choice on the approval card: approve or cancel"),
+    .describe("explicit user choice; never invent or infer approval; cancel must not execute the operation"),
 };
 
 export type ApprovalRisk = 'dangerous' | 'unknown';
@@ -64,6 +64,7 @@ export interface ToolApprovalEvent {
 
 export interface ToolObserver {
   approval(event: ToolApprovalEvent): void;
+  operation?(phase: 'call' | 'running' | 'reused' | 'finished', value?: import('./tools/shell-jobs.js').JobResult): void | Promise<void>;
 }
 
 interface StoredApproval {
@@ -79,6 +80,8 @@ interface StoredApproval {
  */
 export interface ApprovalCodec {
   readonly enabled: boolean;
+  pendingCount(): number;
+  clearSession(sessionId: string): void;
   mint(state: ApprovalState): Promise<string>;
   verify(token: string): Promise<ApprovalState>;
   consume(token: string): Promise<ApprovalState>;
@@ -100,6 +103,14 @@ export function createApprovalCodec(opts: { ttlSeconds?: number; enabled?: boole
 
   return {
     enabled,
+    clearSession(sessionId) {
+      for (const [key, record] of tokens) if (record.state.sessionId === sessionId) tokens.delete(key);
+    },
+    pendingCount() {
+      const now = Date.now();
+      for (const [key, record] of tokens) if (record.expiresAt <= now) tokens.delete(key);
+      return tokens.size;
+    },
     async mint(state) {
       let token: string;
       do {
@@ -198,7 +209,7 @@ export async function enforceApproval(opts: {
         summary: prompt.summary,
         message: prompt.message,
         presentation:
-          '请将此请求渲染为审核卡片，并向用户提供“确认执行”和“取消”选项；必须由用户选择，不得代替用户做决定。',
+          '请展示实际操作、目标及影响，提供“确认执行”和“取消”选项。本次待审批操作尚未执行；必须由用户明确选择。确认时原样提交业务参数及 token，取消时提交 cancel，不得代替用户决定或绕过门禁。',
         options: [
           { id: 'approve', label: '确认执行', style: 'danger' },
           { id: 'cancel', label: '取消', style: 'secondary' },

@@ -4,6 +4,8 @@ import { join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { createMcpConnection } from '../src/mcp-client.js';
 import { McpManager } from '../src/mcp-manager.js';
+import { createLogger } from '../src/log.js';
+import { createObservationRecorder } from '../src/observation.js';
 import { createHarness, expectOk } from '../test/harness.js';
 
 const samples = Number(process.env['MCPX_BENCH_SAMPLES'] ?? 30);
@@ -13,6 +15,10 @@ if (!Number.isInteger(samples) || samples < 1 || !Number.isInteger(warmup) || wa
 }
 
 const h = await createHarness({ approvalsEnabled: false });
+const diskObservation = process.env['MCPX_BENCH_OBSERVATION'] === 'disk';
+if (diskObservation) h.deps.logger = createLogger({
+  record: createObservationRecorder(h.home), write: () => {}, writeObservation: () => {},
+});
 let connections = 0;
 h.deps.mcpManager = new McpManager({ connect: async (server) => {
   connections++;
@@ -78,7 +84,7 @@ try {
     results.push({ name: scenario.name, samples: times.length, latencyMs: { p50: percentile(0.5), p95: percentile(0.95) }, cpuMicros: cpu, memoryBytes: { maxPostCallRss } });
   }
   console.log(JSON.stringify({
-    environment: { node: process.version, platform: platform(), arch: arch(), cpu: cpus()[0]?.model, totalMemoryBytes: totalmem(), observation: 'debug; in-memory sink', approvals: 'off', transport: 'loopback HTTP', warmup, samples, resourceScope: 'benchmark and HTTP server share one process; child shell and MCP processes excluded; RSS sampled after each call' },
+    environment: { node: process.version, platform: platform(), arch: arch(), cpu: cpus()[0]?.model, totalMemoryBytes: totalmem(), observation: diskObservation ? 'debug; real JSONL sink' : 'debug; in-memory sink', approvals: 'off', transport: 'loopback HTTP', warmup, samples, resourceScope: 'benchmark and HTTP server share one process; child shell and MCP processes excluded; RSS sampled after each call' },
     scenarios: results,
   }, null, 2));
 } finally {

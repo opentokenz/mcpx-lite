@@ -207,7 +207,7 @@ export class SessionStore {
   }
 
   async save(session: SessionFile): Promise<SessionFile> {
-    await writeFileAtomic(this.filePath(session.id), `${JSON.stringify(session, null, 2)}\n`);
+    await writeFileAtomic(this.filePath(session.id), `${JSON.stringify(session, null, 2)}\n`, 0o600);
     return session;
   }
 

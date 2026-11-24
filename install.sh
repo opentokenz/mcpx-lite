@@ -1,6 +1,16 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
+refresh_prompts=false
+if [[ "${1:-}" == '--refresh-prompts' ]]; then
+  refresh_prompts=true
+  shift
+fi
+if [[ "$#" -ne 0 ]]; then
+  printf 'Usage: %s [--refresh-prompts]\n' "$0" >&2
+  exit 2
+fi
+
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 cd "$repo_root"
 
@@ -66,13 +76,25 @@ trap - EXIT
 
 printf 'Installed mcpx-lite to %s\n' "$destination"
 
-# 提示词放一份到数据目录，方便直接改；已存在时不覆盖，避免冲掉用户自定义
+# Bundled prompts are the defaults. Keep the local file as a sparse override
+# so installing a newer executable does not freeze its default descriptions.
 prompts_dir="$HOME/.mcpx-lite"
 prompts_target="$prompts_dir/prompts.json"
-mkdir -p "$prompts_dir"
-if [[ -f "$prompts_target" ]]; then
+mkdir -p -m 700 "$prompts_dir"
+if [[ -e "$prompts_target" && "$refresh_prompts" == false ]]; then
   printf 'Kept existing prompts: %s\n' "$prompts_target"
+  printf 'If it contains old defaults, rerun with --refresh-prompts to back it up and use the new bundled defaults.\n'
 else
-  install -m 644 "$prompts_source" "$prompts_target"
-  printf 'Installed default prompts: %s\n' "$prompts_target"
+  if [[ -e "$prompts_target" ]]; then
+    backup="$(mktemp "$prompts_dir/prompts.json.backup.XXXXXX")"
+    cat "$prompts_target" > "$backup"
+    printf 'Backed up existing prompts: %s\n' "$backup"
+  fi
+  temporary_file="$(mktemp "$prompts_dir/.prompts.XXXXXX")"
+  trap cleanup EXIT
+  printf '{}\n' > "$temporary_file"
+  mv -f "$temporary_file" "$prompts_target"
+  temporary_file=''
+  trap - EXIT
+  printf 'Using bundled default prompts (local overrides: %s)\n' "$prompts_target"
 fi

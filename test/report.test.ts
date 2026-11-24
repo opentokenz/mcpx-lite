@@ -21,7 +21,8 @@ describe('report tool', () => {
     const tools = await h.listTools();
     const reportTool = tools.find((tool) => tool.name === 'report');
     expect(reportTool).toBeDefined();
-    expect(reportTool?.description).toContain('60 seconds');
+    expect(reportTool?.description).toContain('30–60 seconds');
+    expect(reportTool?.description).toContain('Chat messages alone');
     const input = reportTool?.inputSchema.properties as Record<string, unknown>;
     expect(input).toHaveProperty('message');
     expect(JSON.stringify(input)).not.toContain('goal');
@@ -38,6 +39,7 @@ describe('report tool', () => {
     expect(outcome.isError).toBe(false);
     expect(outcome.text).toContain(text);
     const records = (await readFile(join(home, OBSERVATION_RECORD_FILE), 'utf8')).trim().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(records.filter(record => record.tool === 'report')).toHaveLength(1);
     expect(records.at(-1)).toMatchObject({ tool: 'report', phase: 'done', fields: { stdout: text } });
     const controller = new AbortController();
     let followed = '';
@@ -46,6 +48,9 @@ describe('report tool', () => {
       for (let i = 0; i < 20 && (followed.match(/界/g)?.length ?? 0) < text.length; i++) await delay(50);
       expect(followed.match(/界/g)).toHaveLength(text.length);
       expect(followed).not.toContain('截断');
+      expect(followed).toContain('REPORT');
+      expect(followed).not.toContain('progress report');
+      expect(followed).not.toContain('progress reported');
     } finally { controller.abort(); await following; }
     const savedSession = expectOk(await h.callTool('session', { action: 'get', sessionId: (records.at(-1) as { fields: { session: string } }).fields.session }));
     expect(JSON.stringify(savedSession.history)).not.toContain(text);

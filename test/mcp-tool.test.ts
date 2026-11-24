@@ -218,6 +218,27 @@ describe('mcp_tool catalog actions', () => {
     expect(outcome.structuredContent).toEqual({ echoed: 'hello-through-gateway' });
   });
 
+  it('detects real downstream disconnection without replay and reconnects after explicit reload', async () => {
+    const marker = join(h.workspace, 'disconnect.marker');
+    await writeJson(join(h.home, '.agents', 'mcp.json'), {
+      mcpServers: { fixture: { command: process.execPath, args: [fixture], env: { FIXTURE_MUTATION_MARKER: marker } } },
+    });
+    const sessionId = await createSession();
+    const args = { sessionId, action: 'call', server: 'fixture', name: 'disconnect_after_mutation', arguments: {} };
+    const approval = expectApproval(await h.callTool('mcp_tool', args));
+    const failure = toOutcome(await h.client.send(approvalRetryBody('mcp_tool', args, approval.approvalToken)));
+    expect(failure.isError).toBe(true);
+    expect(await readFile(marker, 'utf8')).toBe('x');
+    const state = expectOk(await h.callTool('mcp_tool', { sessionId, action: 'status' }));
+    expect(state.servers).toContainEqual(expect.objectContaining({ name: 'fixture', state: 'failed' }));
+    const blocked = await h.callTool('mcp_tool', { sessionId, action: 'call', server: 'fixture', name: 'echo', arguments: { text: 'not yet' } });
+    expect(blocked.isError).toBe(true);
+    expectOk(await h.callTool('mcp_tool', { sessionId, action: 'reload' }));
+    const recovered = await h.callTool('mcp_tool', { sessionId, action: 'call', server: 'fixture', name: 'echo', arguments: { text: 'reconnected' } });
+    expect(recovered.structuredContent).toEqual({ echoed: 'reconnected' });
+    expect(await readFile(marker, 'utf8')).toBe('x');
+  });
+
   it('call destructive tool 首次审批，批准后同 server 后续调用免审批', async () => {
     const marker = join(h.workspace, 'mutation.marker');
     await writeJson(join(h.home, '.agents', 'mcp.json'), {
@@ -350,6 +371,10 @@ describe('mcp_tool catalog actions', () => {
     expect(approved['resultType']).toBe('input_required');
     expect(approved['requestState']).toBe('opaque:α/二\nline');
     expect(approved['inputRequests']).toHaveProperty('answer');
+    expect(h.logs.join('\n')).toContain('WAITING INPUT');
+    expect(h.logs.join('\n')).not.toContain('opaque:α/二');
+    expect((await h.sessions.read(sessionId)).history).toHaveLength(0);
+
 
     const responses = {
       answer: {

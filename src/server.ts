@@ -13,6 +13,7 @@ import type { TrashBackend } from './trash.js';
 import { createMcpTool } from './tools/mcp-tool.js';
 import { createSessionTool } from './tools/session.js';
 import { createSkillsTool } from './tools/skills.js';
+import type { ShellJobs } from './tools/shell-jobs.js';
 import { createShellTool } from './tools/shell.js';
 import { createFetchTool } from './tools/fetch.js';
 import { createEditTool } from './tools/edit.js';
@@ -31,6 +32,8 @@ export interface Deps {
   logger: Logger;
   /** 进程级一次性 approval token 存储；所有按请求创建的 server 实例共享 */
   approvals: ApprovalCodec;
+  shellJobs: ShellJobs;
+  activity?: { active: number; draining: boolean };
   mcpManager: McpManager<McpConnection>;
   mcpTrust: McpTrustStore;
   mcpGlobalPath: string;
@@ -57,7 +60,7 @@ export function createTools(deps: Deps): ToolDef[] {
       createWriteTool(deps.approvals),
       createTrashTool(deps.approvals, deps.trashBackend),
       createEditTool(deps.approvals),
-      createShellTool(deps.approvals),
+      createShellTool(deps.approvals, deps.shellJobs),
       createFetchTool({ approvals: deps.approvals }),
     ],
     deps.prompts,
@@ -68,7 +71,7 @@ export function buildServer(deps: Deps): McpServer {
   const server = new McpServer(SERVER_INFO, {
     instructions: createInstructions(deps.prompts, deps.config.approvalsEnabled),
   });
-  registerTools(server, { tools: createTools(deps), sessions: deps.sessions, logger: deps.logger });
+  registerTools(server, { tools: createTools(deps), sessions: deps.sessions, logger: deps.logger, approvals: deps.approvals, activity: deps.activity });
   return server;
 }
 

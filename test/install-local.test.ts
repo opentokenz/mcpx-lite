@@ -1,5 +1,5 @@
 import { constants } from 'node:fs';
-import { access, chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
@@ -30,7 +30,7 @@ describe.skipIf(process.platform === 'win32')('本地二进制安装脚本', () 
         await expect(access(installed, constants.X_OK)).resolves.toBeUndefined();
 
         const prompts = join(fixture.home, '.mcpx-lite', 'prompts.json');
-        expect(await readFile(prompts, 'utf8')).toBe('{"fixture": true}\n');
+        expect(await readFile(prompts, 'utf8')).toBe('{}\n');
       } finally {
         await rm(fixture.root, { recursive: true, force: true });
       }
@@ -51,6 +51,24 @@ describe.skipIf(process.platform === 'win32')('本地二进制安装脚本', () 
     } finally {
       await rm(fixture.root, { recursive: true, force: true });
     }
+  });
+
+  it('显式刷新备份完整旧提示词，并恢复对内置默认值的继承', async () => {
+    const fixture = await createFixture('Darwin', 'arm64');
+    try {
+      const prompts = join(fixture.home, '.mcpx-lite', 'prompts.json');
+      await mkdir(dirname(prompts), { recursive: true });
+      const original = '{"tools":{"read":"custom description"}}\n';
+      await writeFile(prompts, original);
+      const result = fixture.run('--refresh-prompts');
+      expect(result.status, result.stderr).toBe(0);
+      expect(await readFile(prompts, 'utf8')).toBe('{}\n');
+      const backups = (await readdir(dirname(prompts))).filter(name => name.startsWith('prompts.json.backup.'));
+      expect(backups).toHaveLength(1);
+      expect(await readFile(join(dirname(prompts), backups[0]!), 'utf8')).toBe(original);
+      expect(fixture.run().status).toBe(0);
+      expect(await readFile(prompts, 'utf8')).toBe('{}\n');
+    } finally { await rm(fixture.root, { recursive: true, force: true }); }
   });
 
   it('不支持的平台在构建前失败，且不覆盖已有安装', async () => {
@@ -108,8 +126,8 @@ async function createFixture(os: string, arch: string) {
     root,
     home,
     pnpmLog,
-    run: () =>
-      spawnSync('/bin/bash', [join(root, 'install.sh')], {
+    run: (...args: string[]) =>
+      spawnSync('/bin/bash', [join(root, 'install.sh'), ...args], {
         cwd: root,
         encoding: 'utf8',
         env: {

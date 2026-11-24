@@ -3,6 +3,7 @@ import type { ResolvedMcpServer } from './mcp-config.js';
 
 export interface ManagedMcpConnection {
   close(): Promise<void>;
+  isClosed?(): boolean;
 }
 
 export type McpConnectionState = 'disconnected' | 'connecting' | 'connected' | 'failed';
@@ -39,6 +40,11 @@ export class McpManager<C extends ManagedMcpConnection = ManagedMcpConnection> {
     this.addScopeRef(scopeId, key);
 
     const existing = this.entries.get(key);
+    if (existing?.connection?.isClosed?.()) {
+      existing.connection = undefined;
+      existing.state = 'failed';
+      existing.error = 'Downstream connection closed; reload to reconnect explicitly';
+    }
     if (existing?.connection) return existing.connection;
     if (existing?.pending) return existing.pending;
     if (existing?.state === 'failed') {
@@ -68,14 +74,25 @@ export class McpManager<C extends ManagedMcpConnection = ManagedMcpConnection> {
   status(server: ResolvedMcpServer): McpConnectionStatus {
     const entry = this.entries.get(connectionKey(server));
     if (!entry) return { state: 'disconnected' };
+    if (entry.connection?.isClosed?.()) return { state: 'failed', error: 'Downstream connection closed; reload to reconnect explicitly' };
     if (entry.state === 'failed') {
       return { state: 'failed', ...(entry.error ? { error: entry.error } : {}) };
     }
     return { state: entry.state };
   }
 
+  connectionCounts() {
+    const counts = { connected: 0, connecting: 0, failed: 0 };
+    for (const entry of this.entries.values()) counts[entry.connection?.isClosed?.() ? 'failed' : entry.state]++;
+    return counts;
+  }
+
   async reload(scopeId: string, activeServers: ResolvedMcpServer[]): Promise<void> {
     const activeKeys = new Set(activeServers.map(connectionKey));
+    for (const key of activeKeys) {
+      const entry = this.entries.get(key);
+      if (entry?.state === 'failed' || entry?.connection?.isClosed?.()) await this.closeEntry(key);
+    }
     const refs = this.scopeRefs.get(scopeId);
     if (!refs) return;
 

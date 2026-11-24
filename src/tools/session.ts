@@ -11,11 +11,15 @@ const SESSION_ACTIONS = ['create', 'resume', 'get', 'list', 'close'] as const;
 export const sessionSchema = z.object({
   action: z.enum(SESSION_ACTIONS).describe('create / resume / get / list / close'),
   workspace: z.string().min(1).optional().describe('required for create: project anchor directory (must already exist)'),
+  offset: z.number().int().min(0).default(0).describe('list: zero-based session offset'),
+  limit: z.number().int().min(1).max(200).default(50).describe('list: page size, maximum 200'),
+  status: z.enum(['open', 'closed', 'all']).default('all').describe('list: filter by logical session state'),
   sessionId: z.string().min(1).optional().describe('required for resume / get / close; shaped like ses_xxxxxxxxxxxx'),
 });
 
 export function createSessionTool(deps: {
   sessions: SessionStore;
+  approvals: { clearSession(sessionId: string): void };
   skills: SkillIndex;
   logger: Logger;
   config: { approvalsEnabled: boolean };
@@ -82,9 +86,12 @@ export function createSessionTool(deps: {
         }
 
         case 'list': {
-          const all = await sessions.list();
+          const all = (await sessions.list()).filter(s => args.status === 'all' || (args.status === 'closed' ? !!s.closedAt : !s.closedAt));
+          const page = all.slice(args.offset, args.offset + args.limit);
+          const nextOffset = args.offset + page.length;
           return {
-            sessions: all.map((session) => ({
+            total: all.length, offset: args.offset, nextOffset, hasMore: nextOffset < all.length,
+            sessions: page.map((session) => ({
               sessionId: session.id,
               workspace: session.workspace,
               createdAt: session.createdAt,
@@ -102,9 +109,10 @@ export function createSessionTool(deps: {
             await mcpManager.closeScope(session.id);
           } finally {
             mcpTrust.clearSession(session.id);
+            deps.approvals.clearSession(session.id);
           }
           logger.event('session-close', { session: session.id, workspace: session.workspace });
-          return { sessionId: session.id, closedAt: session.closedAt };
+          return { sessionId: session.id, workspace: session.workspace, closedAt: session.closedAt };
         }
 
         default:

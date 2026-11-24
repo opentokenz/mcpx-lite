@@ -49,6 +49,24 @@ describe('runtime CLI arguments', () => {
     expect(loadConfig({ MCPX_LITE_APPROVALS: 'off' }).approvalsEnabled).toBe(false);
   });
 
+  it('selects independent OAuth defaults without environment variables', async () => {
+    const { loadConfig, parseCliArgs } = await import('../src/index.js');
+    expect(loadConfig({}, undefined, undefined, true)).toMatchObject({
+      home: join(homedir(), '.mcpx-lite-oauth'), port: 29091,
+      promptsPath: join(homedir(), '.mcpx-lite-oauth', 'prompts.json'), approvalsEnabled: true,
+    });
+    expect(loadConfig({ MCPX_LITE_HOME: '/tmp/custom', MCPX_LITE_PORT: '3001' }, 3002, undefined, true))
+      .toMatchObject({ home: '/tmp/custom', port: 3002 });
+    expect(parseCliArgs(['-d', '--oauth', '--restart'])).toEqual({mode:'daemon', oauth:true, restart:true});
+    expect(parseCliArgs(['doctor', '--oauth'])).toEqual({mode:'doctor', oauth:true});
+    expect(parseCliArgs(['status', '--oauth', '--json'])).toEqual({mode:'status', oauth:true, json:true});
+    expect(parseCliArgs(['logs', '--oauth', '-f'])).toEqual({mode:'logs', oauth:true, follow:true});
+    expect(parseCliArgs(['logs', '--oauth', '--active'])).toEqual({mode:'logs', oauth:true, activeOnly:true});
+    expect(parseCliArgs(['--stop', '--oauth'])).toEqual({mode:'stop', oauth:true});
+    expect(() => parseCliArgs(['--oauth', '--no-auth'])).toThrow(/cannot be combined/);
+    expect(() => parseCliArgs(['auth', '--oauth'])).toThrow(/cannot be combined/);
+  });
+
   it('ignores legacy MINI_PI_MCP configuration names', async () => {
     const { loadConfig } = await import('../src/index.js');
 
@@ -74,6 +92,13 @@ describe('runtime CLI arguments', () => {
     expect(parseCliArgs(['--daemon'])).toEqual({ mode: 'daemon' });
     expect(parseCliArgs(['-d'])).toEqual({ mode: 'daemon' });
     expect(parseCliArgs(['--stop'])).toEqual({ mode: 'stop' });
+    expect(parseCliArgs(['-d', '--restart'])).toEqual({ mode: 'daemon', restart: true });
+    expect(parseCliArgs(['status', '--json'])).toEqual({ mode: 'status', json: true });
+    expect(parseCliArgs(['doctor'])).toEqual({ mode: 'doctor' });
+    expect(parseCliArgs(['logs', '--active', '--json'])).toEqual({ mode: 'logs', activeOnly: true, json: true });
+    expect(() => parseCliArgs(['logs', '--active', '-f'])).toThrow(/live query/);
+    expect(() => parseCliArgs(['doctor', '--restart'])).toThrow(/--restart/);
+
     expect(parseCliArgs(['--port', '3000'])).toEqual({ mode: 'foreground', port: 3000 });
     expect(parseCliArgs(['-p', '4000'])).toEqual({ mode: 'foreground', port: 4000 });
     expect(parseCliArgs(['-d', '-p', '5000'])).toEqual({ mode: 'daemon', port: 5000 });
@@ -108,6 +133,22 @@ describe('runtime CLI arguments', () => {
       follow: true,
     });
     expect(() => parseCliArgs(['logs', '--daemon'])).toThrow(/cannot be combined/i);
+    expect(parseCliArgs(['logs', '-f', '--view', 'normal', '--reports-only', '--tail', '20']))
+      .toEqual({ mode: 'logs', follow: true, view: 'normal', reportsOnly: true, tail: 20 });
+    expect(() => parseCliArgs(['logs', '--view', 'verbose'])).toThrow(/compact/);
+    expect(() => parseCliArgs(['logs', '--tail', '0'])).toThrow(/--tail/);
+    expect(() => parseCliArgs(['--reports-only'])).toThrow(/logs/);
+    expect(parseCliArgs(['logs', 'show', 'build-001', '--session', 'ses_a', '--json']))
+      .toEqual({ mode: 'logs', command: 'show', reference: 'build-001', session: 'ses_a', json: true });
+    expect(parseCliArgs(['logs', 'stats', '--since', '1h', '--tool', 'shell', '--status', 'failed']))
+      .toEqual({ mode: 'logs', command: 'stats', since: '1h', tool: 'shell', status: 'failed' });
+    expect(() => parseCliArgs(['logs', 'show'])).toThrow(/requires/);
+    expect(() => parseCliArgs(['logs', 'stats', '-f'])).toThrow(/do not accept/);
+    expect(() => parseCliArgs(['logs', '--since', 'nonsense'])).toThrow(/--since/);
+    expect(() => parseCliArgs(['logs', '--status', 'ok'])).toThrow(/Invalid/);
+    expect(() => parseCliArgs(['--json'])).toThrow(/logs/);
+
+
   });
 
   it('supports --no-auth and no longer accepts --rotate', async () => {

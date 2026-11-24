@@ -46,7 +46,7 @@ export const readTool = defineTool({
       totalLines: 0,
       hasMore: false,
       truncated: false,
-      content: '',
+      fileText: '',
     };
 
     if (info.size === 0) return workspace;
@@ -91,7 +91,7 @@ export const readTool = defineTool({
       totalLines,
       hasMore: args.offset + lines.length < totalLines,
       truncated,
-      content: lines.join('\n'),
+      fileText: lines.join('\n'),
     };
   },
 });

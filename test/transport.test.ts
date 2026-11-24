@@ -186,6 +186,20 @@ describe('session 工具', () => {
     );
   });
 
+  it('paginates session lists and filters open/closed without deleting history', async () => {
+    const first = expectOk(await h.callTool('session', { action: 'create', workspace: h.workspace })).sessionId;
+    await h.callTool('session', { action: 'create', workspace: h.workspace });
+    await h.callTool('session', { action: 'create', workspace: h.workspace });
+    expectOk(await h.callTool('session', { action: 'close', sessionId: first }));
+    const page = expectOk(await h.callTool('session', { action: 'list', status: 'open', limit: 1 }));
+    expect(page).toMatchObject({ total: 2, offset: 0, nextOffset: 1, hasMore: true });
+    const next = expectOk(await h.callTool('session', { action: 'list', status: 'open', limit: 1, offset: 1 }));
+    expect(next).toMatchObject({ total: 2, nextOffset: 2, hasMore: false });
+    expect(next.sessions).not.toEqual(page.sessions);
+    const closed = expectOk(await h.callTool('session', { action: 'list', status: 'closed' }));
+    expect(closed).toMatchObject({ total: 1, sessions: [expect.objectContaining({ sessionId: first })] });
+  });
+
   it('重启后 resume 恢复 workspace 与 skill index', async () => {
     const created = await createSession();
     const sessionId = created['sessionId'] as string;
@@ -234,7 +248,8 @@ describe('skills 工具', () => {
     const got = expectOk(
       await h.callTool('skills', { action: 'get', sessionId, name: 'alpha' }),
     );
-    expect(got['content']).toBe('# Alpha 正文\n');
+    expect(got['skillText']).toBe('# Alpha 正文\n');
+    expect(got).not.toHaveProperty('content');
     expect(got['source']).toBe('global');
     expect(got['path']).toBe(join(h.globalSkillsDir, 'alpha', 'SKILL.md'));
 
@@ -346,7 +361,7 @@ describe('history 与终端日志', () => {
 
     // 返回值里有正文，日志里只有行数摘要。
     const flat = h.logs.join('\n').replace(/\s+/g, '');
-    expect(read['content']).toBe(secret);
+    expect(read['fileText']).toBe(secret);
     expect(flat).toContain('1/1lines');
     expect(flat).not.toContain(secret);
 

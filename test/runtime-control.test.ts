@@ -35,6 +35,20 @@ describe('runtime control channel', () => {
     await expect(readFile(join(home, 'runtime.json'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
+  it('protects live status with the private control token', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'mcpx-lite-control-'));
+    temporaryDirs.push(home);
+    const control = await startRuntimeControl(home, () => {}, { status: () => ({ pid: process.pid, active: 0 }) });
+    try {
+      const url = `http://127.0.0.1:${control.port}/__mcpx_lite_status`;
+      expect((await fetch(url)).status).toBe(404);
+      const state = JSON.parse(await readFile(join(home, 'runtime.json'), 'utf8'));
+      const res = await fetch(url, { headers: { 'x-mcpx-lite-token': state.token } });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ pid: process.pid, active: 0 });
+    } finally { await control.close(); }
+  });
+
   it('does not signal any process when no runtime is registered', async () => {
     const home = await mkdtemp(join(tmpdir(), 'mcpx-lite-control-'));
     temporaryDirs.push(home);

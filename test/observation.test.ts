@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -8,7 +8,9 @@ import { runLogsCommand } from '../src/logs.js';
 import {
   OBSERVATION_RECORD_FILE,
   createObservationRecorder,
+  followObservationRecords,
   readObservationRecords,
+  observationStorage,
 } from '../src/observation.js';
 
 function card(overrides: Partial<ToolLogEntry> = {}): ToolLogEntry {
@@ -99,7 +101,7 @@ describe('观测日志记录', () => {
       await runLogsCommand({ home, out: (chunk) => void out.push(chunk), isTty: false });
       const text = stripAnsi(out.join(''));
 
-      expect(text.startsWith('• Skills  list')).toBe(true);
+      expect(text.includes('Skills list')).toBe(true);
       expect(text).not.toContain('goal 读文件');
       expect(text).not.toContain('\n\n');
     } finally {
@@ -140,17 +142,117 @@ describe('观测日志记录', () => {
       const onlyB: string[] = [];
       await runLogsCommand({ home, workspace: workspaceB, out: (chunk) => void onlyB.push(chunk), isTty: false });
       const onlyBText = stripAnsi(onlyB.join(''));
-      expect(onlyBText).toContain('• Read  b.ts');
+      expect(onlyBText).toContain('✓ Read b.ts');
       expect(onlyBText).not.toContain(resolvedB);
-      expect(onlyBText).not.toContain('• Skills');
+      expect(onlyBText).not.toContain('Skills list');
       expect(onlyB.join('')).not.toContain('\u001b[');
 
       const partial: string[] = [];
       await runLogsCommand({ home, workspace: 'workspace-b', out: (chunk) => void partial.push(chunk), isTty: false });
-      expect(stripAnsi(partial.join(''))).toContain('• Read  b.ts');
-      expect(stripAnsi(partial.join(''))).not.toContain('• Skills');
+      expect(stripAnsi(partial.join(''))).toContain('✓ Read b.ts');
+      expect(stripAnsi(partial.join(''))).not.toContain('Skills list');
     } finally {
       await rm(home, { recursive: true, force: true });
     }
+  });
+});
+
+describe('incremental observation follower', () => {
+  it('replays only the tail, handles split UTF-8 records and detects file replacement', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'mcpx-lite-follow-'));
+    const path = join(home, OBSERVATION_RECORD_FILE);
+    const controller = new AbortController();
+    const record = createObservationRecorder(home);
+    for (let id = 1; id <= 20; id++) record(card({ id }));
+    if (process.platform !== 'win32') expect((await stat(path)).mode & 0o777).toBe(0o600);
+    const iterator = followObservationRecords(home, { initialTail: 2, intervalMs: 10, signal: controller.signal });
+    try {
+      expect((await iterator.next()).value?.id).toBe(19);
+      expect((await iterator.next()).value?.id).toBe(20);
+      const bytes = Buffer.from(JSON.stringify({ ...card({ id: 21, target: '中文' }), at: new Date().toISOString() }) + '\n');
+      const split = bytes.indexOf(Buffer.from('中')) + 1;
+      await appendFile(path, bytes.subarray(0, split));
+      const next = iterator.next();
+      await new Promise(resolve => setTimeout(resolve, 50));
+      await appendFile(path, bytes.subarray(split));
+      expect((await next).value).toMatchObject({ id: 21, target: '中文' });
+      await rename(path, path + '.old');
+      record(card({ id: 22 }));
+      expect((await iterator.next()).value?.id).toBe(22);
+      await writeFile(path, '');
+      const afterTruncate = iterator.next();
+      await new Promise(resolve => setTimeout(resolve, 50));
+      record(card({ id: 23 }));
+      expect((await afterTruncate).value?.id).toBe(23);
+    } finally {
+      controller.abort();
+      await iterator.return(undefined);
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('archives legacy permissive logs unchanged before writing private records', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'mcpx-observation-mode-'));
+    try {
+      const path = join(home, OBSERVATION_RECORD_FILE);
+      const old = JSON.stringify({ at: new Date().toISOString(), ...card({ id: 1 }) }) + '\n';
+      await writeFile(path, old);
+      await chmod(path, 0o644);
+      createObservationRecorder(home)(card({ id: 2 }));
+      const storage = await observationStorage(home);
+      expect(storage.segments).toBe(2);
+      expect(storage.nonPrivateFiles).toHaveLength(1);
+      expect(await readFile(join(home, storage.nonPrivateFiles[0]!), 'utf8')).toBe(old);
+      expect((await stat(path)).mode & 0o777).toBe(0o600);
+      expect((await readObservationRecords(home)).map(r => r.id)).toEqual([1, 2]);
+    } finally { await rm(home, { recursive: true, force: true }); }
+  });
+
+  it('skips oversized corrupt records without losing the following event', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'mcpx-observation-corrupt-'));
+    try {
+      await writeFile(join(home, OBSERVATION_RECORD_FILE), 'x'.repeat(9 * 1024 * 1024) + '\n');
+      createObservationRecorder(home)(card({ id: 3 }));
+      expect((await readObservationRecords(home)).map(r => r.id)).toEqual([3]);
+    } finally { await rm(home, { recursive: true, force: true }); }
+  });
+
+  it('follows unread bytes across managed segment rotation without replay or deletion', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'mcpx-segment-'));
+    const controller = new AbortController();
+    const record = createObservationRecorder(home, 600);
+    record(card({ id: 1 }));
+    const iterator = followObservationRecords(home, { intervalMs: 10, signal: controller.signal });
+    try {
+      expect((await iterator.next()).value?.id).toBe(1);
+      for (let id = 2; id <= 10; id++) record(card({ id }));
+      const observed = [];
+      for (let i = 2; i <= 10; i++) observed.push((await iterator.next()).value?.id);
+      expect(observed).toEqual([2,3,4,5,6,7,8,9,10]);
+      expect((await readObservationRecords(home)).map(r => r.id)).toEqual([1,2,3,4,5,6,7,8,9,10]);
+      expect((await observationStorage(home)).segments).toBeGreaterThan(1);
+      let output = '';
+      await runLogsCommand({ home, json: true, tail: 2, out: chunk => { output += chunk; } });
+      expect(output.trim().split('\n').map(line => JSON.parse(line).id)).toEqual([9, 10]);
+    } finally {
+      controller.abort();
+      await iterator.return(undefined);
+      await rm(home, { recursive: true, force: true });
+    }
+  }, 5000);
+
+  it('filters before limiting the tail, and reports-only hides tool noise', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'mcpx-lite-narrative-'));
+    try {
+      const record = createObservationRecorder(home);
+      record(card({ id: 1, tool: 'report', fields: { stdout: '第一阶段完成' } }));
+      for (let id = 2; id < 130; id++) record(card({ id, tool: 'shell', target: 'noise' }));
+      record(card({ id: 130, tool: 'report', fields: { stdout: '第二阶段完成' } }));
+      let output = '';
+      await runLogsCommand({ home, reportsOnly: true, tail: 1, isTty: false, out: text => { output += text; } });
+      expect(output).toContain('第二阶段完成');
+      expect(output).not.toContain('第一阶段完成');
+      expect(output).not.toContain('noise');
+    } finally { await rm(home, { recursive: true, force: true }); }
   });
 });

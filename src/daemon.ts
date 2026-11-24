@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
-import { closeSync, mkdirSync, openSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { closeSync, mkdirSync, openSync, renameSync, statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -8,11 +9,11 @@ import type { Config } from './index.js';
 const START_TIMEOUT_MS = 15_000;
 
 export async function startDaemon(args: string[], config: Config): Promise<void> {
-  mkdirSync(config.home, { recursive: true });
+  mkdirSync(config.home, { recursive: true, mode: 0o700 });
   const logPath = join(config.home, 'daemon.log');
   const observationPath = join(config.home, 'observation.log');
-  const logFd = openSync(logPath, 'a');
-  const observationFd = openSync(observationPath, 'a');
+  const logFd = openPrivateLog(logPath);
+  const observationFd = openPrivateLog(observationPath);
   const childArgs = args.filter((arg) => arg !== '--daemon' && arg !== '-d' && arg !== '--daemon-child');
   childArgs.push('--daemon-child');
   const launch = daemonCommand(childArgs);
@@ -54,6 +55,16 @@ export async function startDaemon(args: string[], config: Config): Promise<void>
 
   if (child.pid && isAlive(child.pid)) child.kill('SIGTERM');
   throw new Error(`Timed out waiting for the background server to start; see ${logPath}`);
+}
+
+function openPrivateLog(path: string): number {
+  const existing = statSync(path, { throwIfNoEntry: false });
+  if (existing && process.platform !== 'win32' && (existing.mode & 0o077) !== 0) {
+    // Preserve the previous file and its mode rather than append new records
+    // to a legacy world-readable log.
+    renameSync(path, path + '.legacy-' + Date.now() + '-' + randomUUID());
+  }
+  return openSync(path, 'a', 0o600);
 }
 
 function daemonCommand(childArgs: string[]): { command: string; args: string[] } {

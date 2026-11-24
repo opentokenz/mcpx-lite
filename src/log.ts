@@ -1,13 +1,15 @@
-import { isAbsolute, relative, sep } from 'node:path';
+import { boundedLogText, prepareObservation, privateEventFields, type ObservationCapture } from './log-privacy.js';
+import { basename, isAbsolute, relative, sep } from 'node:path';
 import { displayWidth, paint, sanitizeTerminalText, truncateToWidth, wrapToWidth } from './ansi.js';
 
 export type LogLevel = 'debug' | 'info' | 'off';
 
-export type ToolPhase = 'call' | 'done' | 'fail' | 'required' | 'approved' | 'declined';
+export type ToolPhase = 'call' | 'running' | 'reused' | 'done' | 'fail' | 'required' | 'approved' | 'declined';
 
 export interface ToolLogEntry {
   /** 单调递增的调用序号，用于把同一次调用的各个阶段串起来 */
   id: number;
+  runtimeId?: string;
   tool: string;
   phase: ToolPhase;
   ms?: number;
@@ -30,7 +32,9 @@ export interface Logger {
   readonly level: LogLevel;
   /** 观测日志级别；与普通日志独立开关 */
   readonly observationLevel: LogLevel;
+  readonly observationWriteFailed: boolean;
   tool(entry: ToolLogEntry): void;
+  redact(text: string, limit?: number): string;
   /** `level` 默认 info；debug 级事件在 info 级别下不输出（例如原始 HTTP 请求） */
   event(name: string, fields?: Record<string, unknown>, level?: LogLevel): void;
 }
@@ -47,6 +51,8 @@ export interface LoggerOptions {
   /** 可留存阶段（done / fail / required / approved / declined）的结构化记录回调 */
   record?: (entry: ToolLogEntry) => void;
   now?: () => Date;
+  capture?: ObservationCapture;
+  secrets?: readonly string[];
   /** 观测卡片强制开关 ANSI；默认按 stdout 的 TTY + NO_COLOR 判断 */
   colors?: boolean;
   /** 卡片宽度；默认取终端 columns 并夹在 [MIN_WIDTH, MAX_WIDTH] */
@@ -74,7 +80,7 @@ const TOOL_VERBS: Record<string, string> = {
   fetch: 'Fetched',
 };
 
-const HIDDEN_KEYS = new Set(['session', 'goal', 'reason']);
+const HIDDEN_KEYS = new Set(['session', 'goal', 'reason', 'stdoutOmittedChars', 'stderrOmittedChars']);
 const TARGET_KEYS = new Set(['command', 'path', 'paths']);
 const OUTPUT_KEYS = new Set(['stdout', 'stderr']);
 const RESULT_KEYS = new Set(['result', 'risk']);
@@ -117,7 +123,7 @@ export function formatDuration(ms: number): string {
 
   const minutes = Math.floor(ms / 60_000);
   const seconds = Math.round((ms % 60_000) / 1_000);
-  return `${minutes}m${String(seconds).padStart(2, '0')}s`;
+  return `${minutes + Math.floor(seconds / 60)}m${String(seconds % 60).padStart(2, '0')}s`;
 }
 
 /** 颜色策略：`NO_COLOR` / `TERM=dumb` 优先于 TTY；非 TTY 不加 ANSI。 */
@@ -179,11 +185,11 @@ function fieldText(value: unknown): string | undefined {
 }
 
 function targetText(entry: ToolLogEntry): string | undefined {
-  if (entry.target?.trim()) return displayTarget(entry, entry.target.trim());
+  if (entry.target?.trim()) return singleLine(displayTarget(entry, entry.target.trim()));
   const fields = entry.fields ?? {};
   for (const key of TARGET_KEYS) {
     const value = fieldText(fields[key]);
-    if (value) return displayTarget(entry, value);
+    if (value) return singleLine(displayTarget(entry, value));
   }
   return undefined;
 }
@@ -204,7 +210,7 @@ function titleLine(entry: ToolLogEntry, columns: number, colors: boolean, showWo
   if (!showWorkspace || !entry.workspace) return title;
 
   // 多个 workspace 共享一份观测日志时，标题右侧标出归属；放不下就另起一行
-  const suffix = paint(entry.workspace, { dim: true }, colors);
+  const suffix = paint(singleLine(entry.workspace), { dim: true }, colors);
   const inline = `${title}  ${suffix}`;
   if (displayWidth(inline) <= columns) return inline;
   return `${title}\n  ${truncateToWidth(suffix, Math.max(8, columns - 2))}`;
@@ -244,7 +250,7 @@ function detailLines(entry: ToolLogEntry, columns: number, colors: boolean): str
   for (const [key, raw] of Object.entries(fields)) {
     if (HIDDEN_KEYS.has(key) || TARGET_KEYS.has(key) || OUTPUT_KEYS.has(key) || RESULT_KEYS.has(key)) continue;
     const value = fieldText(raw);
-    if (value) segments.push(`${paint(key, { dim: true }, colors)} ${value}`);
+    if (value) segments.push(`${paint(key, { dim: true }, colors)} ${singleLine(value)}`);
   }
   return segmentLines(segments, columns, colors);
 }
@@ -253,14 +259,14 @@ function outputLines(
   entry: ToolLogEntry,
   columns: number,
   colors: boolean,
-  mode: 'default' | 'compact' | 'full' = 'default',
+  mode: 'default' | 'compact' = 'default',
 ): string[] {
   const fields = entry.fields ?? {};
   const lines: string[] = [];
 
   for (const [key, style] of [
     ['stdout', { dim: true }],
-    ['stderr', { color: '31' }],
+    ['stderr', entry.phase === 'fail' ? { color: '31' } : { dim: true }],
   ] as const) {
     const raw = fieldText(fields[key]);
     if (!raw) continue;
@@ -270,11 +276,11 @@ function outputLines(
 
     const charLimit = mode === 'compact' ? 200 : STDOUT_PREVIEW_LENGTH;
     const firstLines = mode === 'compact' ? clean.split('\n').slice(0, 2).join('\n') : clean;
-    const truncated = mode !== 'full' && (firstLines.length < clean.length || firstLines.length > charLimit);
-    const preview = mode === 'full' ? firstLines : firstLines.slice(0, charLimit);
+    const truncated = firstLines.length < clean.length || firstLines.length > charLimit;
+    const preview = firstLines.slice(0, charLimit);
     const wrapWidth = Math.max(8, columns - 4 - (mode === 'compact' ? 4 : 0));
     const wrapped = wrapToWidth(preview, wrapWidth);
-    const shown = mode === 'full' ? wrapped : wrapped.slice(0, mode === 'compact' ? 2 : OUTPUT_PREVIEW_LINES);
+    const shown = wrapped.slice(0, mode === 'compact' ? 2 : OUTPUT_PREVIEW_LINES);
     const connector = paint(key === 'stderr' ? '!' : '└', { dim: true }, colors);
     const rows = shown.map((line, index) => `${index === 0 ? `  ${connector} ` : '    '}${paint(line, style, colors)}`);
     const omittedLines = wrapped.length - shown.length;
@@ -294,6 +300,7 @@ function outputLines(
     lines.push(...rows);
   }
 
+  if (fields.outputSuppressed === true) lines.push('    [output withheld: credential-like command]');
   return lines;
 }
 
@@ -303,9 +310,10 @@ function statusLines(entry: ToolLogEntry, phase: CardPhase, columns: number, col
   const durationText = duration === undefined ? '' : paint(duration, slow ? { color: '33', bold: true } : { dim: true }, colors);
 
   if (phase === 'required') {
+    if (entry.fields?.status === 'waiting_input') return [paint('  … WAITING INPUT', { color: '33' }, colors)];
     const unknown = entry.riskLevel === 'unknown';
     const label = unknown ? 'RISK UNKNOWN' : APPROVAL_REQUIRED_LABEL;
-    const risk = fieldText(entry.fields?.['risk']) ?? entry.riskLabel;
+    const risk = singleLine(fieldText(entry.fields?.['risk']) ?? entry.riskLabel ?? '');
     const line = [
       `  ${paint('!', { color: '33', bold: true }, colors)}`,
       paint(label, { color: '33', bold: true }, colors),
@@ -316,12 +324,12 @@ function statusLines(entry: ToolLogEntry, phase: CardPhase, columns: number, col
   }
 
   if (phase === 'fail') {
-    const error = paint(entry.error ?? 'unknown error', { color: '31' }, colors);
+    const error = paint(singleLine(entry.error ?? 'unknown error'), { color: '31' }, colors);
     const prefix = [includeCallId ? `#${entry.id}` : undefined, durationText].filter((part): part is string => Boolean(part)).join(' · ');
     return wrapToWidth(`  ${paint('✗', { color: '31', bold: true }, colors)} ${prefix ? `${prefix} · ` : ''}${error}`, columns);
   }
 
-  const result = fieldText(entry.fields?.['result']);
+  const result = singleLine(fieldText(entry.fields?.['result']) ?? '');
   const parts = [includeCallId ? `#${entry.id}` : undefined, durationText, result].filter((part): part is string => Boolean(part));
   const suffix = parts.length > 0 ? ` ${parts.join(' · ')}` : '';
   return wrapToWidth(`  ${paint('✓', { color: '32', bold: true }, colors)}${suffix}`, columns);
@@ -352,10 +360,7 @@ export interface RenderToolOptions {
   colors?: boolean;
   /** 在标题行标出 workspace 归属，用于多 workspace 的观测日志 */
   showWorkspace?: boolean;
-  /** 紧凑实时流：缩短成功输出预览。 */
-  compact?: boolean;
-  /** 同编号的调用开始标题已显示时，完成记录省略重复标题。 */
-  omitTitle?: boolean;
+
 }
 
 /** 把一条观测记录渲染成终端卡片；`logs` 命令复用它。 */
@@ -364,30 +369,14 @@ export function renderToolEntry(entry: ToolLogEntry, opts: RenderToolOptions = {
   const colors = opts.colors ?? false;
   const showWorkspace = opts.showWorkspace ?? false;
 
+  if (entry.phase === 'reused') return [truncateToWidth(`  ↻ Reused operation ${singleLine(fieldText(entry.fields?.operationId) ?? '')}`, columns)];
+  if (entry.phase === 'running') return runningLines(entry, columns, colors);
+  if (entry.tool === 'report' && entry.phase === 'call') return [];
+  if (entry.tool === 'report' && entry.phase === 'done') return reportLines(entry, columns, colors);
   if (entry.phase === 'approved' || entry.phase === 'declined') {
     return [progressLine(entry, colors, columns)];
   }
-  if (opts.compact && (entry.phase === 'call' || entry.phase === 'done')) {
-    if (entry.phase === 'call') return [titleLine(entry, columns, colors, showWorkspace)];
-    const outputMode = entry.tool === 'report' ? 'full' : 'compact';
-    const id = `  #${entry.id}`;
-    // 编号拼在截断后的标题后面会超出终端宽度折行；先按剩余列宽截断标题
-    const title = `${titleLine(entry, Math.max(8, columns - displayWidth(id)), colors, showWorkspace)}${id}`;
-    return [
-      ...(opts.omitTitle ? [] : [title]),
-      ...outputLines(entry, columns, colors, outputMode),
-      ...statusLines(entry, 'done', columns, colors, opts.omitTitle),
-    ];
-  }
-  // call 只占一行，编号留给完成/失败行：标题已按列宽截断，再拼编号会超出终端宽度折行
   if (entry.phase === 'call') return [titleLine(entry, columns, colors, showWorkspace)];
-  if (opts.omitTitle) {
-    return [
-      ...detailLines(entry, columns, colors),
-      ...outputLines(entry, columns, colors),
-      ...statusLines(entry, entry.phase, columns, colors, true),
-    ];
-  }
   return renderBlock(entry, entry.phase, columns, colors, true, showWorkspace);
 }
 
@@ -404,17 +393,44 @@ export function createLogger(opts: LoggerOptions = {}): Logger {
   const columns = opts.columns !== undefined ? clamp(opts.columns) : defaultColumns();
 
   const pendingCalls = new Map<number, ToolLogEntry>();
+  let recordingFailed = false;
+  const record = (entry: ToolLogEntry): void => {
+    try {
+      opts.record?.(entry);
+      recordingFailed = false;
+    } catch {
+      if (!recordingFailed) eventSink(`${now().toISOString()} event observation-write-failed; tool execution unaffected\n`);
+      recordingFailed = true;
+    }
+  };
+
 
   return {
     level,
     observationLevel,
-    tool(entry) {
+    get observationWriteFailed() { return recordingFailed; },
+    redact: (text, limit) => boundedLogText(text, limit, opts.secrets),
+    tool(raw) {
       if (observationLevel === 'off') return;
 
+      const entry = prepareObservation(raw, opts.capture, opts.secrets);
       const phase = entry.phase;
 
+      if (entry.tool === 'report' && phase === 'call') return;
+      if (entry.tool === 'report' && phase === 'done') {
+        record(entry);
+        for (const line of reportLines(entry, columns, colors, now().toISOString())) observationSink(`${line}\n`);
+        return;
+      }
+
+      if (phase === 'reused') { record(entry); return; }
+      if (phase === 'running') {
+        record(entry);
+        for (const line of runningLines(entry, columns, colors)) observationSink(`${line}\n`);
+        return;
+      }
       if (phase === 'call') {
-        opts.record?.(entry);
+        record(entry);
         pendingCalls.set(entry.id, entry);
         if (observationLevel === 'debug') {
           for (const line of [
@@ -427,7 +443,7 @@ export function createLogger(opts: LoggerOptions = {}): Logger {
         return;
       }
 
-      opts.record?.(entry);
+      record(entry);
 
       if (phase === 'approved' || phase === 'declined') {
         observationSink(`${progressLine(entry, colors, columns)}\n`);
@@ -442,7 +458,7 @@ export function createLogger(opts: LoggerOptions = {}): Logger {
       if (level === 'off') return;
       if (eventLevel === 'debug' && level !== 'debug') return;
 
-      const body = formatEventFields(fields);
+      const body = formatEventFields(privateEventFields(fields, opts.secrets ?? []));
       const label = eventLevel === 'debug' ? `· ${name}` : `event ${name}`;
       eventSink(`${now().toISOString()} ${label}${body ? ` ${body}` : ''}\n`);
     },
@@ -457,6 +473,114 @@ function progressLine(entry: ToolLogEntry, colors: boolean, width: number): stri
   const approved = entry.phase === 'approved';
   const symbol = paint(approved ? '✓' : '✗', { color: approved ? '32' : '31', bold: true }, colors);
   // 拒绝时只留原因（风险标签已经在 required 卡片上给过了）；确认通过则留风险标签
-  const detail = entry.note ?? entry.riskLabel ?? '';
+  const detail = singleLine(entry.note ?? entry.riskLabel ?? '');
   return truncateToWidth(`${symbol} ${tool} ${id}${detail ? `  ${detail}` : ''}`, width);
+}
+
+export type LogView = 'compact' | 'normal' | 'debug';
+
+function singleLine(value: string): string {
+  return sanitizeTerminalText(value).replace(/[\r\n\t]+/g, ' ').trim();
+}
+
+function localClock(at?: string): string {
+  if (!at) return '';
+  const date = new Date(at);
+  return Number.isFinite(date.getTime()) ? date.toLocaleTimeString('en-GB', { hour12: false }) : '';
+}
+
+function reportLines(entry: ToolLogEntry, columns: number, colors: boolean, at?: string, scope?: string): string[] {
+  const message = sanitizeTerminalText(fieldText(entry.fields?.['stdout']) ?? '').replace(/\r\n?/g, '\n').replace(/\t/g, '  ');
+  const context = [localClock(at), scope].filter(Boolean).join(' · ');
+  const header = (context ? paint(truncateToWidth(context, columns - 9), { dim: true }, colors) + ' · ' : '') +
+    paint('REPORT', { color: '36', bold: true }, colors);
+  return ['', header, ...wrapToWidth(message, columns - (colors ? 2 : 0)).map(line =>
+    (colors ? paint('│ ', { color: '36' }, colors) : '') + paint(line, { bold: true }, colors)), ''];
+}
+
+export function renderTranscriptEntry(entry: ToolLogEntry & { at?: string }, opts: {
+  view?: LogView; columns?: number; colors?: boolean; showWorkspace?: boolean;
+} = {}): string[] {
+  const columns = opts.columns !== undefined ? clamp(opts.columns) : defaultColumns();
+  const colors = opts.colors ?? false;
+  const view = opts.view ?? 'compact';
+  const scope = opts.showWorkspace && entry.workspace ? singleLine(basename(entry.workspace)) : '';
+  if (entry.tool === 'report') {
+    if (entry.phase === 'call') return [];
+    if (entry.phase === 'done') return reportLines(entry, columns, colors, entry.at, scope);
+  }
+  if (entry.phase === 'reused') return view === 'debug' ? renderToolEntry(entry, { columns, colors }) : [];
+  if (entry.phase === 'running') return runningLines(entry, columns, colors, scope);
+  if (view === 'debug') {
+    return renderToolEntry(entry, { columns, colors, showWorkspace: opts.showWorkspace });
+  }
+  const command = entry.tool === 'shell' ? fieldText(entry.fields?.['command']) : undefined;
+  const target = command ? singleLine(command.split('\n').map(line => line.trim()).find(line =>
+    line && !line.startsWith('#') && !/^set\s+-[a-zA-Z]+$/.test(line)) ?? command) : targetText(entry) ?? '';
+  const label = entry.tool === 'shell' ? 'Shell' : toolVerb(entry.tool);
+  const id = entry.runtimeId ? `${entry.runtimeId.slice(0, 6)}:${entry.id}` : String(entry.id);
+  const duration = entry.ms === undefined ? '' : formatDuration(entry.ms);
+  const status = {
+    call: 'running',
+    done: singleLine(fieldText(entry.fields?.['result']) ?? '').replace(/ · stderr \d+ chars/g, ''),
+    fail: singleLine(entry.error ?? 'unknown error'),
+    required: entry.fields?.status === 'waiting_input' ? 'waiting input' : 'approval required',
+    approved: 'approved',
+    declined: 'declined',
+  }[entry.phase];
+  const marker = entry.fields?.status === 'cancelled' ? '–' : {
+    call: '…', done: '✓', fail: '✗', required: '!', approved: '✓', declined: '–',
+  }[entry.phase];
+  const color = entry.fields?.status === 'cancelled' ? '33' : entry.phase === 'fail' ? '31' : entry.phase === 'done' || entry.phase === 'approved' ? '32' : '33';
+  const fixed = [duration, `#${id}`].filter(Boolean).join(' · ');
+  const prefix = `  ${marker} `;
+  const scopeText = scope ? `[${truncateToWidth(scope, 12)}] ` : '';
+  const budget = Math.max(1, columns - displayWidth(fixed) - 3);
+  const heading = scopeText + label + ' ';
+  const shortHeading = truncateToWidth(heading, Math.min(displayWidth(heading), Math.max(1, budget - displayWidth(prefix) - 8)));
+  const available = Math.max(1, budget - displayWidth(prefix) - displayWidth(shortHeading));
+  const shortStatus = status ? truncateToWidth(status, Math.max(1, Math.min(28, Math.floor(available / 2)))) : '';
+  const statusSuffix = shortStatus ? ` · ${shortStatus}` : '';
+  const detail = truncateToWidth(target, Math.max(1, available - displayWidth(statusSuffix)));
+  const headingText = shortHeading.startsWith(scopeText) ?
+    paint(scopeText, { dim: true }, colors) + paint(shortHeading.slice(scopeText.length), { color: TOOL_COLORS[entry.tool] ?? '37', bold: true }, colors) :
+    paint(shortHeading, { color: TOOL_COLORS[entry.tool] ?? '37', bold: true }, colors);
+  const left = '  ' + paint(marker, { color }, colors) + ' ' + headingText +
+    paint(detail, { color: '36' }, colors) + (shortStatus ? paint(' · ', { dim: true }, colors) + paint(shortStatus, { color, dim: entry.phase === 'done' }, colors) : '');
+  const timing = duration ? paint(duration, entry.ms! >= SLOW_MS ? { color: '33', bold: true } : { dim: true }, colors) + paint(' · ', { dim: true }, colors) : '';
+  const lines = [truncateToWidth(left, budget) + paint(' · ', { dim: true }, colors) + timing + paint(`#${id}`, { dim: true }, colors)];
+  if (entry.phase === 'required') {
+    const risk = entry.riskLabel ?? fieldText(entry.fields?.['risk']) ?? '';
+    if (risk) lines.push(...wrapToWidth(singleLine(risk), columns - 4).map(line => `    ${paint(line, { color: '33' }, colors)}`));
+  } else if (entry.phase === 'declined') {
+    if (entry.note) lines.push(...wrapToWidth(singleLine(entry.note), columns - 4).map(line => `    ${line}`));
+  } else if (entry.phase === 'fail') {
+    // The useful diagnostic is usually at the end of a compiler/test log.
+    if (status !== shortStatus) lines.push(...wrapToWidth(status, columns - 4).map(line => `    ${paint(line, { color: '31' }, colors)}`));
+    if (entry.fields?.outputSuppressed === true) lines.push('    [output withheld: credential-like command]');
+    for (const key of ['stdout', 'stderr']) {
+      const raw = fieldText(entry.fields?.[key]);
+      if (!raw) continue;
+      const clean = sanitizeTerminalText(raw).replace(/\r\n?/g, '\n').trim();
+      if (!clean) continue;
+      const tail = clean.slice(-800);
+      const wrapped = wrapToWidth(tail, columns - 4);
+      const shown = wrapped.slice(-6);
+      if (tail.length < clean.length || shown.length < wrapped.length) lines.push('    …');
+      lines.push(...shown.map(line => `    ${paint(line, key === 'stderr' ? { color: '31' } : { dim: true }, colors)}`));
+    }
+  } else if (view === 'normal' && entry.phase === 'done') {
+    lines.push(...outputLines(entry, columns, colors, 'compact'));
+  }
+  return lines;
+}
+
+function runningLines(entry: ToolLogEntry, columns: number, colors: boolean, scope = ''): string[] {
+  const fields = entry.fields ?? {};
+  const id = entry.runtimeId ? `${entry.runtimeId.slice(0, 6)}:${entry.id}` : String(entry.id);
+  const bytes = Number(fields['stdoutBytes'] ?? 0) + Number(fields['stderrBytes'] ?? 0);
+  const last = typeof fields['lastOutputAt'] === 'string' ? localClock(fields['lastOutputAt']) : 'none';
+  const line = `  … ${scope ? '[' + truncateToWidth(scope, 12) + '] ' : ''}Shell #${id} · running ${formatDuration(entry.ms ?? 0)} · ${bytes} bytes · last output ${last}`;
+  return wrapToWidth(line, columns).map(text => text.split(/(…|running)/).map(part =>
+    paint(part, part === '…' || part === 'running' ? { color: '33' } : { dim: true }, colors)).join(''));
 }

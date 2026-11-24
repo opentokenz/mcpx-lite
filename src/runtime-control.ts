@@ -18,12 +18,14 @@ export interface RuntimeControl {
 
 const STATE_FILE = 'runtime.json';
 const CONTROL_PATH = '/__mcpx_lite_shutdown';
+const STATUS_PATH = '/__mcpx_lite_status';
 
 export async function startRuntimeControl(
   home: string,
   onShutdown: () => void | Promise<void>,
+  opts: { status?: () => object; admitShutdown?: () => boolean } = {},
 ): Promise<RuntimeControl> {
-  await mkdir(home, { recursive: true });
+  await mkdir(home, { recursive: true, mode: 0o700 });
   const token = randomBytes(32).toString('hex');
   let shutdownRequested = false;
   let server: Server;
@@ -32,14 +34,23 @@ export async function startRuntimeControl(
     const suppliedToken = Array.isArray(supplied) ? supplied[0] : supplied;
     const expected = Buffer.from(token);
     const actual = Buffer.from(suppliedToken ?? '');
-    const authorized = req.method === 'POST' && req.url === CONTROL_PATH &&
-      actual.length === expected.length && timingSafeEqual(actual, expected);
+    const authorized = actual.length === expected.length && timingSafeEqual(actual, expected);
 
     if (!authorized) {
       res.writeHead(404).end();
       return;
     }
 
+    if (req.method === 'GET' && req.url === STATUS_PATH && opts.status) {
+      res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+      res.end(JSON.stringify(opts.status()));
+      return;
+    }
+    if (req.method !== 'POST' || req.url !== CONTROL_PATH) { res.writeHead(404).end(); return; }
+    if (!shutdownRequested && opts.admitShutdown && !opts.admitShutdown()) {
+      res.writeHead(409).end('Runtime busy; wait for active operations and approvals before stopping');
+      return;
+    }
     res.writeHead(202).end();
     if (!shutdownRequested) {
       shutdownRequested = true;
@@ -103,10 +114,12 @@ export async function stopRuntime(home: string, timeoutMs = 10_000): Promise<boo
     if (error instanceof Error && error.name === 'TimeoutError') {
       throw new Error(`Timed out contacting the registered mcpx-lite process (pid ${state.pid})`, { cause: error });
     }
+    if (processAlive(state.pid)) throw new Error('Registered runtime is unreachable but its PID is alive; inspect it before restarting');
     await removeStateIfCurrent(statePath, state);
     return false;
   }
 
+  if (response.status === 409) throw new Error('Runtime busy; finish active operations and approvals before stopping');
   if (response.status !== 202) {
     throw new Error(`The registered mcpx-lite process rejected shutdown (HTTP ${response.status})`);
   }
@@ -118,6 +131,42 @@ export async function stopRuntime(home: string, timeoutMs = 10_000): Promise<boo
     await delay(50);
   }
   throw new Error(`Timed out waiting for mcpx-lite process ${state.pid} to stop`);
+}
+
+export async function queryRuntime(home: string): Promise<{ state: 'stopped' | 'unreachable' | 'legacy' | 'running'; pid?: number; details?: Record<string, unknown> }> {
+  const state = await readState(join(home, STATE_FILE));
+  if (!state) return { state: 'stopped' };
+  try {
+    const response = await fetch(`http://127.0.0.1:${state.controlPort}${STATUS_PATH}`, {
+      headers: { 'x-mcpx-lite-token': state.token }, signal: AbortSignal.timeout(2000),
+    });
+    if (response.status === 404) return { state: 'legacy', pid: state.pid };
+    if (!response.ok) return { state: 'unreachable', pid: state.pid };
+    const details = await response.json() as Record<string, unknown>;
+    if (details.pid !== state.pid) return { state: 'unreachable', pid: state.pid };
+    return { state: 'running', pid: state.pid, details };
+  } catch {
+    return { state: processAlive(state.pid) ? 'unreachable' : 'stopped', pid: state.pid };
+  }
+}
+
+/** Start is non-destructive. Only an explicit restart can request idle shutdown. */
+export async function prepareRuntimeStart(home: string, restart = false): Promise<void> {
+  const status = await queryRuntime(home);
+  if (status.state === 'running' && restart) { await stopRuntime(home); return; }
+  if (status.state === 'legacy') throw new Error('Legacy Runtime is still running. Confirm it is idle, run mcpx-lite --stop, then start again with the intended options.');
+  if (status.state !== 'stopped') throw new Error('Runtime already registered (' + status.state + '); use --restart for an idle current runtime, or inspect the unreachable instance before restarting');
+  // Clean up only a stale registration whose process is gone, never signal a PID.
+  if (status.pid !== undefined) {
+    const path = join(home, STATE_FILE);
+    const state = await readState(path);
+    if (state && !processAlive(state.pid)) await removeStateIfCurrent(path, state);
+  }
+}
+
+function processAlive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; }
+  catch (error) { return (error as NodeJS.ErrnoException).code !== 'ESRCH'; }
 }
 
 async function readState(path: string): Promise<RuntimeState | undefined> {

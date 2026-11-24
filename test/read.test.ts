@@ -35,10 +35,11 @@ describe('read 工具', () => {
     const result = expectOk(await read({ path }));
 
     expect(result['path']).toBe(join(h.workspace, path));
-    expect(result['content']).toBe('space-safe');
+    expect(result['fileText']).toBe('space-safe');
+    expect(result).not.toHaveProperty('content');
   });
 
-  it('按行分页：offset / limit / totalLines / hasMore，content 不含行尾换行', async () => {
+  it('按行分页：offset / limit / totalLines / hasMore，fileText 不含行尾换行', async () => {
     const lines = Array.from({ length: 300 }, (_, index) => `line-${index + 1}`);
     await writeFile(join(h.workspace, 'big.txt'), `${lines.join('\n')}\n`, 'utf8');
 
@@ -52,17 +53,17 @@ describe('read 工具', () => {
       hasMore: true,
       truncated: false,
     });
-    expect((first['content'] as string).split('\n')).toHaveLength(200);
-    expect(first['content']).toMatch(/^line-1\n/);
-    expect(first['content']).toMatch(/line-200$/);
+    expect((first['fileText'] as string).split('\n')).toHaveLength(200);
+    expect(first['fileText']).toMatch(/^line-1\n/);
+    expect(first['fileText']).toMatch(/line-200$/);
 
     const second = expectOk(await read({ path: 'big.txt', offset: 200, limit: 200 }));
     expect(second).toMatchObject({ returnedLines: 100, totalLines: 300, hasMore: false });
-    expect(second['content']).toMatch(/^line-201\n/);
-    expect(second['content']).toMatch(/line-300$/);
+    expect(second['fileText']).toMatch(/^line-201\n/);
+    expect(second['fileText']).toMatch(/line-300$/);
 
     const tail = expectOk(await read({ path: 'big.txt', offset: 299, limit: 5 }));
-    expect(tail['content']).toBe('line-300');
+    expect(tail['fileText']).toBe('line-300');
   });
 
   it('空文件返回 0 行', async () => {
@@ -70,7 +71,7 @@ describe('read 工具', () => {
 
     const result = expectOk(await read({ path: 'empty.txt' }));
 
-    expect(result).toMatchObject({ returnedLines: 0, totalLines: 0, hasMore: false, truncated: false, content: '' });
+    expect(result).toMatchObject({ returnedLines: 0, totalLines: 0, hasMore: false, truncated: false, fileText: '' });
   });
 
   it('相对路径基于 session.workspace 解析；workspace 外也能直接读，不需要确认', async () => {
@@ -81,12 +82,12 @@ describe('read 工具', () => {
 
     const relative = expectOk(await read({ path: 'src/index.ts' }));
     expect(relative['path']).toBe(join(h.workspace, 'src', 'index.ts'));
-    expect(relative['content']).toBe('export const a = 1;');
+    expect(relative['fileText']).toBe('export const a = 1;');
 
     // workspace 外：相对路径（..）与绝对路径都直接读
     const traversal = await read({ path: `../${outsideDir()}/config.json` });
     expect(traversal.resultType).not.toBe('input_required');
-    expect(expectOk(traversal)['content']).toBe('{}');
+    expect(expectOk(traversal)['fileText']).toBe('{}');
 
     const absolute = await read({ path: outsideFile('config.json') });
     expect(absolute.resultType).not.toBe('input_required');
@@ -100,7 +101,7 @@ describe('read 工具', () => {
 
     expect(result['truncated']).toBe(true);
     expect(result['returnedLines']).toBe(1);
-    expect((result['content'] as string).length).toBe(100_000);
+    expect((result['fileText'] as string).length).toBe(100_000);
   });
 
   it('多行文件超出预算时停在预算内', async () => {
@@ -111,7 +112,7 @@ describe('read 工具', () => {
 
     expect(result['truncated']).toBe(true);
     expect((result['returnedLines'] as number) < 300).toBe(true);
-    expect((result['content'] as string).length <= 100_000).toBe(true);
+    expect((result['fileText'] as string).length <= 100_000).toBe(true);
   });
 
   it('二进制文件被拒绝并提示改用 fetch', async () => {
@@ -152,7 +153,7 @@ describe('read 工具', () => {
     const outcome = await read({ path: outside });
 
     expect(outcome.resultType).not.toBe('input_required');
-    expect(expectOk(outcome)['content']).toBe('TOPSECRET-READ-BODY');
+    expect(expectOk(outcome)['fileText']).toBe('TOPSECRET-READ-BODY');
 
     const logs = h.logs.join('\n');
     expect(logs).not.toContain('APPROVAL');

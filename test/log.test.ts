@@ -182,7 +182,7 @@ describe('工具 transcript', () => {
     expect(sink.lines.join('\n')).not.toContain('\u001b]');
   });
 
-  it('goal / reason 缺失时不显示；stdout 灰色、stderr 红色标识', () => {
+  it('goal / reason 缺失时不显示；成功时 stdout 与 stderr 均为中性预览', () => {
     const sink = collector('debug', { colors: true });
     sink.logger.tool(
       shellCard({
@@ -204,7 +204,8 @@ describe('工具 transcript', () => {
     expect(stdoutIndex).toBeGreaterThanOrEqual(0);
     expect(stderrIndex).toBeGreaterThanOrEqual(0);
     expect(sink.lines[stdoutIndex]).toContain('\u001b[2m');
-    expect(sink.lines[stderrIndex]).toContain('\u001b[31m');
+    expect(sink.lines[stderrIndex]).toContain('\u001b[2m');
+    expect(sink.lines[stderrIndex]).not.toContain('\u001b[31m');
   });
 
   it('不同工具调用块之间不插入空行', () => {

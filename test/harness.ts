@@ -11,6 +11,7 @@ import { McpManager } from '../src/mcp-manager.js';
 import { McpTrustStore } from '../src/mcp-trust.js';
 import { buildServer, type Deps } from '../src/server.js';
 import { DEFAULT_PROMPTS, type PromptConfig } from '../src/prompts.js';
+import { ShellJobs } from '../src/tools/shell-jobs.js';
 import { SessionStore } from '../src/session.js';
 import { SkillIndex } from '../src/skills.js';
 
@@ -249,6 +250,7 @@ export async function createHarness(
   const skills = new SkillIndex({ globalSkillsDir });
   const deps: Deps = {
     sessions,
+    shellJobs: new ShellJobs(home),
     skills,
     auth: { source: 'none' },
     logger,
@@ -320,6 +322,7 @@ export async function createHarness(
       prompts: opts.prompts,
     }),
     cleanup: async () => {
+      await deps.shellJobs.closeAll();
       await deps.mcpManager.closeAll();
       for (const dir of owned) await rm(dir, { recursive: true, force: true });
     },

@@ -217,6 +217,28 @@ describe('write workspace 边界门禁（MRTR）', () => {
     expect(h.logs.some((line) => line.includes('✗ WRITE'))).toBe(true);
   });
 
+  it('取消请求即使改为 workspace 内路径也不会写入，并且消费原 token', async () => {
+    const outside = outsideFile('cancel-original.txt');
+    const args = { sessionId, path: outside, content: 'x' };
+    const token = expectApproval(await h.client.callTool('write', args)).approvalToken;
+    const changed = { ...args, path: 'cancel-inside.txt' };
+    const result = toOutcome(await h.client.send(approvalRetryBody('write', changed, token, { decision: 'cancel' })));
+    expect(result.isError).toBe(true);
+    expect(result.text).toMatch(/取消/);
+    await expect(access(join(h.workspace, changed.path))).rejects.toThrow();
+    await expect(access(outside)).rejects.toThrow();
+    const replay = toOutcome(await h.client.send(approvalRetryBody('write', args, token)));
+    expect(replay.isError).toBe(true);
+    expect(replay.text).toMatch(/无效|过期/);
+  });
+
+  it('缺少 token 的取消请求不能执行无需审批的写入', async () => {
+    const result = await h.client.callTool('write', { sessionId, path: 'cancel-no-token.txt', content: 'x', approvalDecision: 'cancel' });
+    expect(result.isError).toBe(true);
+    expect(result.text).toMatch(/approvalToken/);
+    await expect(access(join(h.workspace, 'cancel-no-token.txt'))).rejects.toThrow();
+  });
+
   it('确认中的写入不写 history，执行后才记录', async () => {
     const outside = outsideFile('history.txt');
 

@@ -58,7 +58,7 @@ export function createSkillsTool(deps: {
             source: found.meta.source,
             path: found.meta.path,
             truncated: found.truncated,
-            content: found.content,
+            skillText: found.content,
           };
         }
 

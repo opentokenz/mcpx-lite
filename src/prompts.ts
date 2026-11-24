@@ -33,7 +33,7 @@ const INSTRUCTION_KEYS = ['common', 'approvalsOn', 'approvalsOff'] as const;
 
 /**
  * 仓库根目录的 prompts.json 是唯一默认值来源：构建时内联进可执行文件，
- * 安装时复制成 `~/.mcpx-lite/prompts.json`，用户改文件即可覆盖。
+ * 安装时创建稀疏覆盖文件 `~/.mcpx-lite/prompts.json`，用户只写需要覆盖的字段。
  */
 export const DEFAULT_PROMPTS: PromptConfig = normalize(defaults, 'bundled prompts.json');
 
