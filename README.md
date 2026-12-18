@@ -11,7 +11,7 @@ pnpm install
 ./install.sh
 ```
 
-macOS/Linux 安装到 `~/.local/bin/mcpx-lite`（确保已加入 PATH）。也可不安装，使用 `pnpm start -- <选项>` 或直接运行对应平台的 dist 二进制。
+macOS/Linux 安装到 `~/.local/bin/mcpx-lite`（确保已加入 PATH）。也可不安装，使用 `pnpm start <选项>` 或直接运行对应平台的 dist 二进制。
 
 ### 两种启动方式（无需环境变量）
 
@@ -40,7 +40,7 @@ mcpx-lite doctor --oauth
 
 使用自己的固定 HTTPS 域名，私下保存初始化生成的管理员密码。按 [OAuth 与 Cloudflare 配置](#oauth-21单用户自带授权服务器) 完成公网接入。默认端口、数据目录、会话、日志和授权状态彼此独立，允许两种 Runtime 并行运行。两种模式均默认开启操作审批；`--no-approval` 是显式关闭选项，不建议作为公网默认值。
 
-服务使用 MCP Streamable HTTP，协议版本 `2026-07-28`。创建 Session 后，其余工具调用需要携带返回的 `sessionId`。使用 `mcpx-lite --help` 查看命令；`-p` / `--port` 可覆盖默认监听端口。
+服务使用 MCP Streamable HTTP，支持 `2026-07-28` 和通过 initialize 协商的 `2025-11-25`。创建 Session 后，其余工具调用需要携带返回的 `sessionId`。使用 `mcpx-lite --help` 查看命令；`-p` / `--port` 可覆盖默认监听端口。
 
 ### Runtime 运维
 
@@ -140,9 +140,9 @@ pnpm start >/dev/null    # 只看普通日志
 OAuth 模式将上述文件写入自己的默认数据目录 `~/.mcpx-lite-oauth`，使用 `mcpx-lite logs --oauth -f` 查看。后台运行期间按 workspace 观察观测日志：
 
 ```bash
-pnpm start -- logs                          # 全部观测卡片
-pnpm start -- logs -w proj                  # 路径包含 proj 的 workspace
-pnpm start -- logs -w ~/proj/a -f           # 只看该目录，持续追踪
+pnpm start logs                             # 全部观测卡片
+pnpm start logs -w proj                     # 路径包含 proj 的 workspace
+pnpm start logs -w ~/proj/a -f              # 只看该目录，持续追踪
 ```
 
 安装后可直接使用 `mcpx-lite logs`。`-w` 也可写作 `--workspace`，默认按**子串模糊匹配**（大小写敏感）：输入部分路径即可，路径存在时同时按 realpath 匹配，因此 symlink 和尾斜杠也能对上；`-f` 也可写作 `--follow`。
@@ -182,6 +182,7 @@ JSONL 默认按 50 MiB 目标大小分段，已归档内容仍可查询，跟踪
 | `MCPX_LITE_OBS_CAPTURE` | `preview` | 有界普通观测；`full` 显式保留更多已截断输出，仍应用凭证遮蔽 |
 | `MCPX_LITE_APPROVALS` | `on` | 设为 `off` 关闭审批 |
 | `MCPX_LITE_AUTH_TOKEN` | 未设置 | `/mcp` 的 Bearer token；未设置时读取 `~/.mcpx-lite/auth.json` |
+| `MCPX_LITE_OAUTH_PASSWORD` | 未设置 | 可选的本地管理员密码（8–128 字符）：`oauth init` 使用它初始化；OAuth Runtime 启动时若设置它，会在监听前与当前密码比较，不同时更新密码并撤销旧浏览器登录，相同时保留登录；不回显；运行进程读取后从 `process.env` 清除，Shell/PowerShell 子进程显式过滤该变量 |
 | `MCPX_LITE_PROMPTS` | `<home>/prompts.json` | 提示词配置文件路径 |
 
 下游 MCP 服务可配置在 `~/.agents/mcp.json`，或项目 workspace 下的 `.mcp.json`。同名项目配置覆盖全局配置；项目配置首次连接前需要审批。示例：
@@ -213,14 +214,33 @@ mcpx-lite -d --oauth
 mcpx-lite doctor --oauth
 ```
 
-`oauth init <HTTPS origin> [exact redirect URI]` 默认使用 ChatGPT 稳定回调 `https://chatgpt.com/connector_platform_oauth_redirect`；如客户端管理页面提供不同的回调，初始化时传入该精确地址。只有一个本地初始化的管理员，不开放远程账号注册、用户管理或密码重置接口。登录时输入初始化生成的密码，确认授权页显示的真实回调与整机能力。此版本采用公开客户端 DCR + PKCE S256，严格限制回调；CIMD 暂未实现。客户端使用 OAuth 自动发现和 DCR public client（none）；具体客户端设置与真实公网兼容性仍需验收。Token 需绑定 `<origin>/mcp`，要求 `mcp:execute`；请求 `offline_access` 可获得刷新 Token（14 天），access token 5 分钟。
+首次初始化或 OAuth Runtime 启动时可通过 `MCPX_LITE_OAUTH_PASSWORD` 指定 8–128 字符的管理员密码（`oauth init` 需要在本地交互终端执行）。指定的密码不会回显；运行进程读取后会从 `process.env` 清除，启动的 Shell/PowerShell 子进程显式排除该变量，但用户 shell 中的变量仍需自行 `unset`。未设置时，初始化生成随机密码并显示一次，启动不改动现有密码。
+
+**Runtime 启动同步行为：** 若设置了环境变量，服务会在开始监听前用 Better Auth 校验当前密码；与当前密码不同才更新哈希并撤销已有浏览器登录会话，密码未变化则保留会话。已注册 OAuth 客户端和其令牌不会主动删除；SDK 中绑定浏览器会话的刷新令牌可能随会话失效，带 `offline_access` 的独立刷新令牌通常保留。密码同步失败时启动失败，不会以旧密码继续公开服务。启动命令的环境仍可能被同用户系统进程观察（部分运行时不会从操作系统原始环境移除），不要将其视为完全隐藏；避免在聊天、日志或配置文件中写入密码。
+
+```bash
+# Bash / Zsh：隐藏输入，输入后按回车。
+read -r -s MCPX_LITE_OAUTH_PASSWORD; printf '\n'
+export MCPX_LITE_OAUTH_PASSWORD
+# 首次初始化：
+mcpx-lite oauth init https://mcp.example.com
+# 之后修改密码并重启（确认服务空闲）：
+mcpx-lite -d --oauth --no-approval --port 29090 --restart
+unset MCPX_LITE_OAUTH_PASSWORD
+```
+
+OAuth 动态客户端注册接受客户端提交的一个或多个 HTTPS 回调，不使用管理员回调白名单；授权请求仍由 SDK 绑定到该客户端注册的回调。旧版 `oauth init` 回调参数及 `oauth add-redirect` 仅保留配置兼容性，不限制客户端，也无须为 Gemini 添加回调。
+
+OAuth 客户端注册的脱敏诊断记录在普通事件日志中：HTTP 状态、固定处理阶段、受限错误码类别、回调数量、认证方式类别和是否包含 JWKS，不记录回调地址、客户端名称、凭据或请求/响应正文。`MCPX_LITE_OBS=off` 或普通日志关闭时不记录这些事件；后台模式可在 OAuth 数据目录的 `daemon.log` 中查看。
+
+**安全提示：**任何人都可以注册自己的客户端和回调；如果管理员登录并同意恶意客户端，该客户端就可能获得整机操作能力。务必检查授权页显示的回调、请求范围及整机能力，只授权可信客户端。只有一个本地初始化的管理员，不开放远程账号注册、用户管理或密码重置接口。动态注册支持公开客户端 `none` 和机密客户端 `client_secret_post`；两者都要求 PKCE S256，保留登录与显式授权。机密客户端的密钥由 SDK 生成并哈希存储，不写入诊断日志；CIMD 暂未实现。实际 Gemini 和 ChatGPT 公网兼容性仍需验收。Token 需绑定 `<origin>/mcp`，要求 `mcp:execute`；请求 `offline_access` 可获得刷新 Token（14 天），access token 5 分钟。
 
 ```bash
 mcpx-lite oauth clients
 mcpx-lite oauth revoke <client-id>
 ```
 
-revoke 禁用客户端，并在 MCP 边界即时拒绝其现有 Token；SDK 拒绝该客户端刷新。不会取消已启动 Shell 或撤销既有副作用。认证数据位于 `<home>/oauth/`，请私下备份；不要通过 MCP read/fetch 或 shell 输出密码、配置密钥、Token、数据库。当前无密码恢复 UI；丢失密码需离线制定恢复方案，禁止直接删除正式授权目录。初始化后的 home 不允许无 OAuth 启动，避免代理配置仍在时无鉴权暴露。
+revoke 禁用客户端，并在 MCP 边界即时拒绝其现有 Token；SDK 拒绝该客户端刷新。不会取消已启动 Shell 或撤销既有副作用。认证数据位于 `<home>/oauth/`，请私下备份；不要通过 MCP read/fetch 或 shell 输出密码、配置密钥、Token、数据库。当前无密码恢复 UI；可由本机管理员通过 `MCPX_LITE_OAUTH_PASSWORD` 在空闲重启时同步密码，禁止直接删除正式授权目录。初始化后的 home 不允许无 OAuth 启动，避免代理配置仍在时无鉴权暴露。
 
 两种 Runtime 的日常操作：
 
@@ -241,7 +261,7 @@ revoke 禁用客户端，并在 MCP 边界即时拒绝其现有 Token；SDK 拒�
 - `/mcp`、`/api/auth/*`、`/oauth/login`、`/oauth/consent`、`/.well-known/*`
 - `originRequest.httpHostHeader: 127.0.0.1:29091`，其余路径 404。Runtime 自身只开放所需的认证路由；不信任传入的转发 Host/Origin，使用固定公开 origin。
 - 不启用 Cloudflare Access 作为第二套 OAuth；Cloudflare 仅传输。先验证本地 doctor 显示 OAuth、无凭证 MCP 请求 401 且 discovery 正常，再启动公网 Tunnel。不要把未鉴权的旧 29090 服务暴露出去。
-- 初次连接须确认实际 ChatGPT DCR、回调、刷新、撤销与未授权拒绝；本地/反代模拟通过不等于实际公网端到端通过。原生 Linux/Windows OAuth 仍需各平台验收。
+- 初次连接须分别确认实际 ChatGPT 和 Gemini 的 DCR、回调、刷新、撤销与未授权拒绝；本地/反代模拟通过不等于实际公网端到端通过。Gemini 对操作审批交互的支持也需实际验证。原生 Linux/Windows OAuth 仍需各平台验收。
 
 已有 Named Tunnel 可使用独立配置文件（示例中的 UUID、凭证路径和域名替换为实际值）：
 

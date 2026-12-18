@@ -1,6 +1,6 @@
 # 项目决策记录
 
-<!-- next-adr-id: 005 -->
+<!-- next-adr-id: 008 -->
 
 ## 当前有效约束
 
@@ -8,6 +8,9 @@
 - [ADR-002/accepted] `/mcp` 使用可选的静态 Bearer token 鉴权；`fetch` 只以 base64 内联交付，不再提供下载链接。
 - [ADR-003/accepted] 执行生命周期与 HTTP 分离；观测默认汇报优先、有界预览、私有 JSONL 和非破坏性归档。
 - [ADR-004/accepted] 可选单用户 Better Auth OAuth 模式，保留现有 Bearer 模式；取代 ADR-002 中不提供 OAuth 的约束。
+- [ADR-005/accepted] DCR 接受客户端提供的 HTTPS 回调，不再使用管理员回调白名单；取代 ADR-004 的精确回调白名单约束。
+- [ADR-006/accepted] DCR 同时支持 `none` 和 `client_secret_post`，两者均强制 PKCE；取代 ADR-004 的仅公开客户端约束。
+- [ADR-007/accepted] 本机 `MCPX_LITE_OAUTH_PASSWORD` 可在初始化及 OAuth Runtime 启动时同步 owner 密码；启动同步仅在密码不同时撤销原生登录会话。
 
 ## 决策记录 (Active ADRs)
 
@@ -82,3 +85,32 @@ Windows 使用系统自带 Windows PowerShell 5.1，macOS/Linux 保留 Bash；Wi
 - supersedes: ADR-002 的“不实现 OAuth 2.1 授权服务器”约束（静态 Bearer 与 fetch 约束仍有效）
 
 使用 Better Auth / MCP plugin / OAuth provider 1.7.27（锁定版本）、node:sqlite、SDK 的签名验证及 PKCE，不自造 OAuth 协议。首版仅允许单设备 owner，由本机交互终端初始化；精确回调白名单、DCR 公共客户端、登录及授权 UI、拒绝公开用户注册/管理端点、全权限 mcp:execute scope、短期 access token 和刷新 Token。CLI 禁用客户端时每次资源授权重新检查 disabled 状态；原工具操作审批独立，不因 OAuth 自动取消审批。OAuth home 不允许退回无鉴权启动。SDK 身份认证与本机权限不构成沙箱。CIMD 的 Bun 网络安全边界及实际 ChatGPT 公网验收暂不宣称完成。生产默认建议独立 home/port。
+
+### ADR-005 不预设 OAuth 客户端回调白名单
+
+- id: ADR-005
+- status: accepted
+- decided_at: 2026-12-18
+- scope: OAuth 动态客户端注册回调
+- supersedes: ADR-004 的精确回调白名单约束
+
+经用户确认，DCR 接受客户端提交的一个或多个 HTTPS 回调，不预设管理员白名单；SDK 仍将授权请求绑定至注册客户端的回调，并保留 PKCE、单 owner 登录与明确授权。任何人都可能注册自己的客户端并诱导管理员授权，授权页必须展示真实回调并提示整机能力。保留旧配置字段和命令仅为兼容，不再用来限制回调。实际 Gemini 与 ChatGPT 公网兼容性仍需验证。
+
+### ADR-006 支持机密客户端动态注册
+
+- id: ADR-006
+- status: accepted
+- decided_at: 2026-12-18
+- scope: OAuth 动态注册客户端认证方式
+- supersedes: ADR-004 的仅公开客户端约束
+
+Gemini 实际使用 `client_secret_post`；经用户确认，DCR 除 `none` 外支持该方式，密钥由 Better Auth SDK 生成、哈希存储并校验，不写入诊断日志。两种客户端均强制 PKCE S256，保留单 owner 登录、明确授权、客户端禁用及 HTTPS 回调校验。元数据只公布这两种认证方式；实际 Gemini 和 ChatGPT 公网授权仍需验证。
+
+### ADR-007 OAuth 密码环境变量启动同步
+
+- id: ADR-007
+- status: accepted
+- decided_at: 2026-12-18
+- scope: 本机 OAuth owner 密码初始化与启动同步
+
+经用户确认，`MCPX_LITE_OAUTH_PASSWORD`（8–128 字符）在首次 `oauth init` 时作为可选 owner 密码；在 OAuth Runtime 启动时若设置，则通过 Better Auth SDK 校验当前密码，只有密码不同才更新哈希并撤销旧浏览器会话，密码相同时保留现有登录。同步在开始监听前完成，失败则不启动；不主动删除 OAuth 客户端，绑定会话的刷新令牌可能失效，带 `offline_access` 的刷新令牌通常保留。密码不回显，初始化或启动进程读取后从 `process.env` 卸载环境变量，并显式从 Shell/PowerShell 子进程环境过滤；由于 Bun 可能保留 exec 时的原始环境给同用户系统工具观察，文档明确不把它当作完全隐藏。仍提示管理员保护 shell 环境和日志。该能力只适用于本地 owner，不新增远程密码重置或公开管理端点。

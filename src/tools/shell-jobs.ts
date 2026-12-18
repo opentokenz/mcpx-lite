@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { ToolError, errorMessage } from '../errors.js';
+import { childProcessEnv } from '../runtime-env.js';
 import { buildShellLaunch, buildTreeKill } from './shell-runtime.js';
 
 const OUTPUT_LIMIT = 100_000;
@@ -225,7 +226,7 @@ export class ShellJobs {
     try {
       const launch = buildShellLaunch(opts.command);
       child = spawn(launch.command, launch.args, {
-        cwd: opts.cwd, env: process.env, detached: launch.detached,
+        cwd: opts.cwd, env: childProcessEnv(), detached: launch.detached,
         stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
       });
       child.stdout?.setEncoding('utf8');

@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { mkdir, open, readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -9,6 +9,7 @@ import { jwt } from 'better-auth/plugins';
 import { mcp, requireMcpAuth } from '@better-auth/mcp';
 import { verifyOAuthQueryParams } from '@better-auth/oauth-provider';
 import * as z from 'zod/v4';
+import type { Logger } from './log.js';
 
 const OWNER_EMAIL = 'owner@mcpx-lite.local';
 const EXECUTE_SCOPE = 'mcp:execute';
@@ -17,7 +18,7 @@ export const CHATGPT_REDIRECT = 'https://chatgpt.com/connector_platform_oauth_re
 const AUTH_PATH = '/api/auth';
 const MAX_AUTH_BODY = 64 * 1024;
 const configSchema = z.object({
-  origin: z.string(), redirectUri: z.string(), secret: z.string().min(64), ownerId: z.string().min(1),
+  origin: z.string(), redirectUri: z.string(), additionalRedirectUris: z.array(z.string()).optional(), secret: z.string().min(64), ownerId: z.string().min(1),
 }).strict();
 type OAuthConfig = z.infer<typeof configSchema>;
 type OAuthSettings = Omit<OAuthConfig, 'ownerId'>;
@@ -64,6 +65,8 @@ function options(settings: OAuthSettings, database: DatabaseSync, bootstrap = fa
         grantTypes: ['authorization_code', 'refresh_token'],
         allowDynamicClientRegistration: true,
         allowUnauthenticatedClientRegistration: true,
+        clientRegistrationRequirePKCE: true,
+        advertisedMetadata: { token_endpoint_auth_methods_supported: ['none', 'client_secret_post'] },
         accessTokenExpiresIn: 300,
         refreshTokenExpiresIn: 14 * 86400,
       }),
@@ -75,8 +78,12 @@ async function assertPrivate(path: string): Promise<void> {
   if (process.platform !== 'win32' && (await stat(path)).mode & 0o077) throw new Error('OAuth storage must be private: ' + path);
 }
 
-export async function initializeOAuth(home: string, origin: string, redirectUri = CHATGPT_REDIRECT) {
-  const settings = { origin: validateOrigin(origin), redirectUri: validateRedirect(redirectUri), secret: randomBytes(32).toString('hex') };
+export async function initializeOAuth(home: string, origin: string, redirectUri = CHATGPT_REDIRECT, additionalRedirectUris: string[] = [], ownerPassword?: string) {
+  const settings = { origin: validateOrigin(origin), redirectUri: validateRedirect(redirectUri),
+    additionalRedirectUris: additionalRedirectUris.map(validateRedirect), secret: randomBytes(32).toString('hex') };
+  // Match Better Auth's configured default password bounds before creating any OAuth state.
+  if (ownerPassword !== undefined) validateOwnerPassword(ownerPassword);
+  const password = ownerPassword ?? randomBytes(24).toString('base64url');
   await mkdir(home, { recursive: true, mode: 0o700 });
   // Exclusive directory creation prevents reinitialization over existing grants.
   await mkdir(directory(home), { mode: 0o700 });
@@ -86,7 +93,6 @@ export async function initializeOAuth(home: string, origin: string, redirectUri 
     const opts = options(settings, db, true);
     await (await getMigrations(opts)).runMigrations();
     const auth = betterAuth(opts);
-    const password = randomBytes(24).toString('base64url');
     const owner = await auth.api.signUpEmail({ body: { name: 'Device owner', email: OWNER_EMAIL, password } });
     const config: OAuthConfig = { ...settings, ownerId: owner.user.id };
     await writeFile(configPath(home), JSON.stringify(config) + '\n', { mode: 0o600, flag: 'wx' });
@@ -101,17 +107,60 @@ export async function loadOAuthConfig(home: string): Promise<OAuthConfig> {
   await assertPrivate(configPath(home));
   await assertPrivate(databasePath(home));
   const config = configSchema.parse(JSON.parse(await readFile(configPath(home), 'utf8')));
-  if (validateOrigin(config.origin) !== config.origin || validateRedirect(config.redirectUri) !== config.redirectUri) throw new Error('Invalid OAuth configuration');
+  if (validateOrigin(config.origin) !== config.origin ||
+      [config.redirectUri, ...(config.additionalRedirectUris ?? [])].some(uri => validateRedirect(uri) !== uri)) {
+    throw new Error('Invalid OAuth configuration');
+  }
   return config;
 }
 
-export async function createOAuth(home: string) {
+export async function addOAuthRedirect(home: string, redirectUri: string): Promise<void> {
   const config = await loadOAuthConfig(home);
+  const redirect = validateRedirect(redirectUri);
+  if ([config.redirectUri, ...(config.additionalRedirectUris ?? [])].includes(redirect)) return;
+  config.additionalRedirectUris = [...(config.additionalRedirectUris ?? []), redirect];
+  const temporary = configPath(home) + '.' + randomBytes(8).toString('hex') + '.tmp';
+  try {
+    await writeFile(temporary, JSON.stringify(config) + '\n', { mode: 0o600, flag: 'wx' });
+    await rename(temporary, configPath(home));
+  } finally {
+    await unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error; });
+  }
+}
+
+export function validateOwnerPassword(password: string): void {
+  if (password.length < 8 || password.length > 128) throw new Error('OAuth owner password must be 8 to 128 characters');
+}
+
+async function syncOwnerPassword(auth: Awaited<ReturnType<typeof createOAuthAuth>>, ownerId: string, password: string): Promise<boolean> {
+  validateOwnerPassword(password);
+  const context = await auth.$context;
+  const credential = await context.internalAdapter.findCredentialAccount(ownerId);
+  if (!credential?.password) throw new Error('OAuth owner credentials missing; refusing to create a replacement silently');
+  if (await context.password.verify({ hash: credential.password, password })) return false;
+  await context.internalAdapter.updatePassword(ownerId, await context.password.hash(password));
+  // Revoke native browser sessions on a real password change, not when the hash stores the same password.
+  await context.internalAdapter.deleteUserSessions(ownerId);
+  return true;
+}
+
+function createOAuthAuth(config: OAuthConfig, db: DatabaseSync) {
+  return betterAuth(options(config, db));
+}
+
+export async function createOAuth(home: string, logger?: Logger, ownerPassword?: string) {
+  const config = await loadOAuthConfig(home);
+  if (ownerPassword !== undefined) validateOwnerPassword(ownerPassword);
   const db = new DatabaseSync(databasePath(home));
   try {
-    const auth = betterAuth(options(config, db));
+    const auth = createOAuthAuth(config, db);
     // Fail closed if initialization is incomplete. Never create an account at HTTP startup.
     if (!db.prepare('select id from user where id = ?').get(config.ownerId)) throw new Error('OAuth owner missing; inspect local initialization');
+    if (ownerPassword !== undefined && !await syncOwnerPassword(auth, config.ownerId, ownerPassword)) {
+      logger?.event('oauth-password-unchanged', { ownerSessionAction: 'preserved' });
+    } else if (ownerPassword !== undefined) {
+      logger?.event('oauth-password-updated', { ownerSessionAction: 'revoked' });
+    }
     const resource = config.origin + '/mcp';
     const protect = requireMcpAuth(auth, (_request, claims) => {
       if (claims.sub !== config.ownerId || typeof claims.azp !== 'string') return new Response(null, { status: 403 });
@@ -128,33 +177,71 @@ export async function createOAuth(home: string) {
         const params = url.searchParams;
         const signed = new Set(['sig', 'ba_param', ...params.getAll('ba_param')]);
         const query = new URLSearchParams([...params].filter(([key]) => signed.has(key)));
-        if (!(await verifyOAuthQueryParams(query.toString(), config.secret)) || query.get('redirect_uri') !== config.redirectUri) {
+        const redirectUri = query.get('redirect_uri');
+        if (!(await verifyOAuthQueryParams(query.toString(), config.secret)) || !redirectUri) {
           return new Response('Invalid or expired authorization request', { status: 400 });
         }
         if (path === '/oauth/consent') {
           const session = await auth.api.getSession({ headers: request.headers });
           if (session?.user.id !== config.ownerId) return new Response('Login required', { status: 401 });
         }
-        return authorizationPage(path === '/oauth/login', config.redirectUri, query.get('scope') ?? '');
+        return authorizationPage(path === '/oauth/login', redirectUri, query.get('scope') ?? '');
       }
       if (method === 'POST' && path === AUTH_PATH + '/oauth2/register') {
         const body = await request.clone().json().catch(() => null) as Record<string, unknown> | null;
-        if (!body || typeof body !== 'object' || Array.isArray(body)) return Response.json({ error: 'invalid_request' }, { status: 400 });
-        // DCR is public but restricted to the operator's exact callback and public PKCE clients.
-        if (!Array.isArray(body.redirect_uris) || body.redirect_uris.length !== 1 || body.redirect_uris[0] !== config.redirectUri ||
-            (body.token_endpoint_auth_method !== undefined && body.token_endpoint_auth_method !== 'none') ||
+        const authMethod = body?.token_endpoint_auth_method;
+        const methodCategory = authMethod === undefined ? 'omitted' :
+          authMethod === 'none' || authMethod === 'client_secret_basic' || authMethod === 'client_secret_post' || authMethod === 'private_key_jwt' ? authMethod : 'other';
+        // Only fixed categories and counts are logged; never copy request or response values.
+        const report = (status: number, stage: string, errorCode?: string) => {
+          if (logger && logger.observationLevel !== 'off') logger.event('oauth-registration', {
+            status, stage, errorCode, authMethod: methodCategory,
+            redirectCount: Array.isArray(body?.redirect_uris) ? body.redirect_uris.length : -1,
+            hasJwks: body?.jwks !== undefined || body?.jwks_uri !== undefined,
+          });
+        };
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+          report(400, 'invalid_body');
+          return Response.json({ error: 'invalid_request' }, { status: 400 });
+        }
+        // The SDK binds authorization requests to the client's registered HTTPS callbacks.
+        if (!Array.isArray(body.redirect_uris) || body.redirect_uris.length === 0 ||
+            (body.token_endpoint_auth_method !== undefined && body.token_endpoint_auth_method !== 'none' && body.token_endpoint_auth_method !== 'client_secret_post') ||
             body.jwks !== undefined || body.jwks_uri !== undefined) {
-          return Response.json({ error: 'invalid_client_metadata', error_description: 'Only the configured redirect URI and public PKCE client are supported' }, { status: 400 });
+          report(400, 'invalid_metadata');
+          return Response.json({ error: 'invalid_client_metadata', error_description: 'HTTPS redirect URIs and a supported PKCE client are required' }, { status: 400 });
+        }
+        try {
+          for (const uri of body.redirect_uris) {
+            if (typeof uri !== 'string') throw new Error('Invalid redirect URI');
+            validateRedirect(uri);
+          }
+        } catch {
+          report(400, 'invalid_redirect');
+          return Response.json({ error: 'invalid_client_metadata', error_description: 'Invalid HTTPS redirect URI' }, { status: 400 });
         }
         const normalized = { redirect_uris: body.redirect_uris, client_name: body.client_name, scope: body.scope,
-          token_endpoint_auth_method: 'none', grant_types: ['authorization_code', 'refresh_token'] };
-        return auth.handler(new Request(request.url, { method, headers: request.headers, body: JSON.stringify(normalized) }));
+          token_endpoint_auth_method: body.token_endpoint_auth_method ?? 'none', grant_types: ['authorization_code', 'refresh_token'] };
+        try {
+          const response = await auth.handler(new Request(request.url, { method, headers: request.headers, body: JSON.stringify(normalized) }));
+          let errorCode: string | undefined;
+          if (!response.ok && logger && logger.observationLevel !== 'off') {
+            const result = await response.clone().json().catch(() => null) as { error?: unknown } | null;
+            const allowed = ['invalid_request', 'invalid_client_metadata', 'invalid_redirect_uri', 'invalid_scope', 'access_denied', 'server_error'];
+            errorCode = typeof result?.error === 'string' && allowed.includes(result.error) ? result.error : 'other';
+          }
+          report(response.status, 'sdk', errorCode);
+          return response;
+        } catch (error) {
+          report(500, 'sdk_exception');
+          throw error;
+        }
       }
       if (method === 'POST' && (path === AUTH_PATH + '/sign-in/email' || path === AUTH_PATH + '/oauth2/consent')) {
         const body = await request.clone().json().catch(() => null) as Record<string, unknown> | null;
         if (!body || typeof body !== 'object' || Array.isArray(body)) return Response.json({ error: 'invalid_request' }, { status: 400 });
-        if (typeof body.oauth_query !== 'string' || !(await verifyOAuthQueryParams(body.oauth_query, config.secret)) ||
-            new URLSearchParams(body.oauth_query).get('redirect_uri') !== config.redirectUri) {
+        const redirectUri = typeof body.oauth_query === 'string' ? new URLSearchParams(body.oauth_query).get('redirect_uri') : null;
+        if (typeof body.oauth_query !== 'string' || !(await verifyOAuthQueryParams(body.oauth_query, config.secret)) || !redirectUri) {
           return Response.json({ error: 'invalid_request' }, { status: 400 });
         }
         if (path.endsWith('/sign-in/email') && body.email !== OWNER_EMAIL) return Response.json({ error: 'invalid_credentials' }, { status: 401 });
@@ -167,6 +254,7 @@ export async function createOAuth(home: string) {
         AUTH_PATH + '/jwks', AUTH_PATH + '/oauth2/authorize',
       ];
       if ((method === 'GET' || method === 'HEAD') && discovery.includes(path) ||
+          method === 'GET' && path === AUTH_PATH + '/get-session' ||
           method === 'POST' && [AUTH_PATH + '/oauth2/token', AUTH_PATH + '/oauth2/revoke'].includes(path)) return auth.handler(request);
       return new Response('Not found', { status: 404 });
     }

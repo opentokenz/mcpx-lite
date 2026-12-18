@@ -10,9 +10,10 @@
 ## Runtime and authorization
 
 - Default profile: loopback 29090, ~/.mcpx-lite; OAuth profile: --oauth, loopback 29091, ~/.mcpx-lite-oauth. Both may run independently. --auth oauth is a compatibility alias. Keep common usage free of required environment variables.
-- Preserve existing static Bearer behavior. OAuth uses Better Auth / MCP plugin and SQLite; use SDK protocol implementation rather than custom token issuance or PKCE. Keep exact redirect allowlists, single locally initialized owner, explicit consent, audience/scope validation and immediate client-disable enforcement. Never expose an unprotected MCP endpoint through a public tunnel. OAuth home must fail closed if started without OAuth.
+- Preserve existing static Bearer behavior. OAuth uses Better Auth / MCP plugin and SQLite; use SDK protocol implementation rather than custom token issuance or PKCE. DCR accepts client-provided HTTPS redirects without an operator allowlist; keep SDK client-to-redirect binding, PKCE, a single locally initialized owner, explicit consent, audience/scope validation and immediate client-disable enforcement. Explain that an administrator can authorize a malicious registered client. Never expose an unprotected MCP endpoint through a public tunnel. OAuth home must fail closed if started without OAuth.
 - Authentication and operation approval are independent. Preserve approval token/decision semantics; never bypass gates or infer authorization from --no-approval. Explain destructive operations, impact and recovery before requesting confirmation.
 - Do not publish secrets, owner passwords, OAuth storage, tokens, tunnel credentials, private configuration or raw sensitive outputs. Test credentials must be ephemeral fixtures; never copy production credentials into tests or repository files.
+- `MCPX_LITE_OAUTH_PASSWORD` is optional local owner-password input for `oauth init` and OAuth Runtime startup. Startup compares via SDK (Better Auth) before listening: same password preserves sessions; different password updates the hash and revokes old native browser sessions while preserving registered clients. Never print or retain it in logs; clear it from `process.env` after reading and explicitly filter it from Shell/PowerShell child environments (Bun may keep the exec-time env visible to same-user system tools).
 
 ## Tool contracts and observability
 

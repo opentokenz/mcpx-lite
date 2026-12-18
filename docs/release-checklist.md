@@ -20,7 +20,7 @@ This checklist distinguishes local engineering verification from actual deployme
 - [ ] Actual Linux and Windows target execution; existing Windows CI retained
 - [x] Dual CLI profiles: no MCPX_LITE_* overrides, isolated packaged init/start/doctor/logs/restart/stop
 - [x] Optional OAuth: SDK authorization-code/PKCE, refresh, local revoke, source and packaged macOS ARM64 HTTP tests (including canonical HTTPS reverse-proxy simulation)
-- [ ] Real ChatGPT OAuth over cloudflared HTTPS; actual browser consent, client registration, token refresh/revocation; native Linux/Windows OAuth
+- [ ] Real ChatGPT and Gemini OAuth over cloudflared HTTPS; actual browser consent, client registration, token refresh/revocation and approval interaction; native Linux/Windows OAuth
 - [x] Isolated 45-second soak smoke test (22 cycles, no failures)
 - [ ] 24-hour soak, storage retention decision and observed resource plateau (`MCPX_LITE_BINARY="$PWD/dist/mcpx-lite-macos-arm64" pnpm exec tsx bench/soak.ts`)
 

@@ -23,6 +23,7 @@ import { runtimeId } from './registry.js';
 import manifest from '../package.json' with { type: 'json' };
 import { ShellJobs } from './tools/shell-jobs.js';
 import { startDaemon } from './daemon.js';
+import { OAUTH_PASSWORD_ENV } from './runtime-env.js';
 
 export interface Config {
   host: string;
@@ -251,7 +252,9 @@ const HELP_TEXT = `mcpx-lite — 把本机文件、Shell 和其他 MCP 服务接
   mcpx-lite logs stats            统计已记录的终态事件
   mcpx-lite auth                  查看 Bearer token 与来源
   mcpx-lite -d --oauth            启动 OAuth Runtime（独立目录和端口）
-  mcpx-lite oauth init <origin> [redirect-uri]   本地终端初始化单用户 OAuth
+  mcpx-lite oauth init <origin> [redirect-uri ...]   本地终端初始化单用户 OAuth
+                                 可选 MCPX_LITE_OAUTH_PASSWORD（初始化及启动时同步，8–128 字符）
+  mcpx-lite oauth add-redirect <redirect-uri>  兼容旧配置；不限制客户端回调
   mcpx-lite oauth clients         查看注册的 OAuth 客户端
   mcpx-lite oauth revoke <client-id>  禁用指定客户端及其访问
   mcpx-lite --help                显示本帮助（-h）
@@ -349,6 +352,10 @@ export function createHttpServer(deps: Deps, oauth?: OAuthRuntime): Server {
   const validateOrigin = loopback ? localhostOriginValidation() : undefined;
 
   const server = createServer((req, res) => {
+    if (oauth && deps.logger.observationLevel !== 'off' && req.method === 'POST' && req.url?.split('?')[0] === '/api/auth/oauth2/register') {
+      res.once('finish', () => deps.logger.event('oauth-registration-http', { status: res.statusCode }));
+      res.once('close', () => { if (!res.writableFinished) deps.logger.event('oauth-registration-http', { status: 'disconnected' }); });
+    }
     void handle(req, res).catch(() => {
       deps.logger.event('http-handler-failed', { method: req.method ?? '' });
       if (!res.headersSent) res.writeHead(500, { 'content-type': 'application/json' }).end('{"error":"internal_error"}');
@@ -471,20 +478,25 @@ export function createShutdownHandler(opts: {
 
 export async function main(args: string[] = getCliArgs()): Promise<void> {
   if (args[0] === 'oauth') {
-    const { initializeOAuth, oauthClients, revokeOAuthClient } = await import('./oauth.js');
+    const { addOAuthRedirect, initializeOAuth, oauthClients, revokeOAuthClient } = await import('./oauth.js');
     const home = loadConfig(process.env, undefined, undefined, true).home;
     const [_, action, value, redirect, ...extra] = args;
-    if (action === 'init' && value && !extra.length) {
-      if (!process.stdout.isTTY) throw new Error('Run oauth init in a local interactive terminal; the owner password is shown once');
-      const result = await initializeOAuth(home, value, redirect);
-      process.stdout.write(`OAuth initialized for ${result.origin}/mcp\nOwner password (save privately): ${result.password}\nStart with mcpx-lite -d --oauth.\n`);
+    if (action === 'init' && value) {
+      if (!process.stdout.isTTY) throw new Error('Run oauth init in a local interactive terminal');
+      const ownerPassword = process.env[OAUTH_PASSWORD_ENV];
+      const result = await initializeOAuth(home, value, redirect, extra, ownerPassword);
+      const passwordNotice = ownerPassword === undefined ? `Owner password (save privately): ${result.password}\n` : 'Owner password supplied through environment (not displayed).\n';
+      process.stdout.write(`OAuth initialized for ${result.origin}/mcp\n${passwordNotice}Start with mcpx-lite -d --oauth.\n`);
+    } else if (action === 'add-redirect' && value && !redirect && !extra.length) {
+      await addOAuthRedirect(home, value);
+      process.stdout.write('OAuth redirect saved for compatibility; client callbacks are not restricted by this setting.\n');
     } else if (action === 'clients' && !value) {
       process.stdout.write(JSON.stringify(await oauthClients(home), null, 2) + '\n');
     } else if (action === 'revoke' && value && !redirect && !extra.length) {
       await revokeOAuthClient(home, value);
       process.stdout.write('OAuth client disabled\n');
     } else {
-      throw new Error('Usage: mcpx-lite oauth init <origin> [redirect-uri] | oauth clients | oauth revoke <client-id>');
+      throw new Error('Usage: mcpx-lite oauth init <origin> [redirect-uri ...] | oauth add-redirect <redirect-uri> | oauth clients | oauth revoke <client-id>');
     }
     return;
   }
@@ -576,7 +588,9 @@ export async function main(args: string[] = getCliArgs()): Promise<void> {
     : await loadAuthToken({ env: process.env, home: config.home });
   await prepareRuntimeStart(config.home, cli.restart);
   const { deps, logger } = createDeps(config, undefined, auth, prompts);
-  const oauth = cli.oauth ? await (await import('./oauth.js')).createOAuth(config.home) : undefined;
+  const oauthPassword = cli.oauth ? process.env[OAUTH_PASSWORD_ENV] : undefined;
+  if (cli.oauth && oauthPassword !== undefined) delete process.env[OAUTH_PASSWORD_ENV];
+  const oauth = cli.oauth ? await (await import('./oauth.js')).createOAuth(config.home, logger, oauthPassword) : undefined;
   const server = createHttpServer(deps, oauth);
 
   await new Promise<void>((ready, reject) => {

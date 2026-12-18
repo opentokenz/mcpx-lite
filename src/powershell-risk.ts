@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { win32 } from 'node:path';
 import { ToolError } from './errors.js';
+import { childProcessEnv } from './runtime-env.js';
 import { analyzeShellCommand, type ShellFinding, type ShellRisk, type ShellRiskAnalysis } from './risk.js';
 import { windowsSystemPath } from './windows-runtime.js';
 
@@ -214,7 +215,7 @@ function runPowerShellParser(command: string): Promise<PowerShellAstSummary> {
   const parser = spawn(
     windowsSystemPath('WindowsPowerShell', 'v1.0', 'powershell.exe'),
     ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
-    { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true },
+    { env: childProcessEnv(), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true },
   );
 
   return new Promise((resolve, reject) => {
