@@ -25,6 +25,43 @@ describe('source runtime entry', () => {
     await smokeRuntime(process.env['MCPX_LITE_BINARY']!, []);
   });
 
+  it.skipIf(!process.env['MCPX_LITE_BINARY'] || process.platform === 'linux')('moves a workspace file to system trash from the packaged executable', async () => {
+    const temp = await mkdtemp(join(tmpdir(), 'mcpx-lite-binary-trash-'));
+    const home = join(temp, 'home');
+    const workspace = join(temp, 'workspace');
+    await mkdir(workspace, { recursive: true });
+    const target = join(workspace, 'packaged-trash-target.txt');
+    await writeFile(target, 'trash-smoke\n', 'utf8');
+    const port = await availablePort();
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      MCPX_LITE_HOME: home,
+      MCPX_LITE_GLOBAL_SKILLS: join(temp, 'skills'),
+      MCPX_LITE_PORT: String(port),
+      MCPX_LITE_APPROVALS: 'off',
+      MCPX_LITE_OBS: 'off',
+      MCPX_LITE_LOG: 'off',
+    };
+    const child = spawn(process.env['MCPX_LITE_BINARY']!, [], { env, stdio: 'ignore', windowsHide: true });
+    const closed = new Promise<void>((resolve) => child.once('close', () => resolve()));
+
+    try {
+      await waitForServer(port, child, () => '');
+      const client = createHttpClient(`http://127.0.0.1:${port}`);
+      const created = await client.callTool('session', { action: 'create', workspace });
+      const sid = (created.data as { sessionId: string }).sessionId;
+      const outcome = await client.callTool('trash', { sessionId: sid, paths: ['packaged-trash-target.txt'] });
+      expect(outcome.isError).toBe(false);
+      expect(outcome.data).toMatchObject({ succeeded: 1, failed: 0 });
+      await expect(stat(target)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+      await Promise.race([closed, delay(3_000)]);
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      await rm(temp, { recursive: true, force: true });
+    }
+  }, 15000);
+
   it.skipIf(!process.env['MCPX_LITE_BINARY'])('manages a background process from the packaged executable', async () => {
     const temp = await mkdtemp(join(tmpdir(), 'mcpx-lite-binary-daemon-'));
     const home = join(temp, 'home');

@@ -1,37 +1,113 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-
-const packageMover = vi.hoisted(() => vi.fn(async () => {}));
-
-vi.mock('trash', () => ({ default: packageMover }));
-
-beforeEach(() => {
-  packageMover.mockClear();
-});
+import { access, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import { createSystemTrashBackend } from '../src/trash.js';
 
 describe('system trash backend', () => {
-  it('单项调用第三方 trash 时显式关闭 glob', async () => {
-    const module = await import('../src/trash.js');
-    const factory = (module as Record<string, unknown>)['createSystemTrashBackend'];
-    expect(factory).toBeTypeOf('function');
-
-    const calls: unknown[] = [];
-    const backend = (factory as (
-      move: (paths: string[], options: { glob: boolean }) => Promise<void>,
-    ) => { trash(path: string): Promise<void> })(async (paths, options) => {
-      calls.push({ paths, options });
-    });
+  it('macOS 直接调用原生 /usr/bin/trash -s 且不展开通配符', async () => {
+    const execFile = vi.fn(async () => ({ stdout: '', stderr: '' }));
+    const backend = createSystemTrashBackend({ platform: 'darwin', execFile });
 
     await backend.trash('/tmp/a*');
 
-    expect(calls).toEqual([{ paths: ['/tmp/a*'], options: { glob: false } }]);
+    expect(execFile).toHaveBeenCalledTimes(1);
+    expect(execFile).toHaveBeenCalledWith('/usr/bin/trash', ['-s', '/tmp/a*']);
   });
 
-  it('默认 backend 单项调用 trash npm 包并关闭 glob', async () => {
-    const module = await import('../src/trash.js');
-    const backend = module.createSystemTrashBackend();
+  it('macOS 缺少 /usr/bin/trash 时回退到原生 osascript JXA', async () => {
+    const execFile = vi.fn(async (file: string) => {
+      if (file === '/usr/bin/trash') {
+        const error = new Error('spawn /usr/bin/trash ENOENT') as NodeJS.ErrnoException;
+        error.code = 'ENOENT';
+        throw error;
+      }
+      return { stdout: '', stderr: '' };
+    });
+    const backend = createSystemTrashBackend({ platform: 'darwin', execFile });
 
-    await backend.trash('/tmp/a*');
+    await backend.trash('/tmp/older-macos.txt');
 
-    expect(packageMover).toHaveBeenCalledWith(['/tmp/a*'], { glob: false });
+    expect(execFile).toHaveBeenNthCalledWith(1, '/usr/bin/trash', ['-s', '/tmp/older-macos.txt']);
+    expect(execFile).toHaveBeenNthCalledWith(
+      2,
+      '/usr/bin/osascript',
+      expect.arrayContaining(['-l', 'JavaScript', '-e', '--', '/tmp/older-macos.txt']),
+    );
+  });
+
+  it('macOS /usr/bin/trash 非 ENOENT 错误直接透传', async () => {
+    const execFile = vi.fn(async () => {
+      const error = new Error('EACCES: permission denied') as NodeJS.ErrnoException;
+      error.code = 'EACCES';
+      throw error;
+    });
+    const backend = createSystemTrashBackend({ platform: 'darwin', execFile });
+
+    await expect(backend.trash('/tmp/protected.txt')).rejects.toThrow('EACCES');
+    expect(execFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('Windows 直接调用 PowerShell 原生回收站 API', async () => {
+    const execFile = vi.fn(async (_file: string, _args: string[], _opts?: { windowsHide?: boolean }) => ({ stdout: '', stderr: '' }));
+    const backend = createSystemTrashBackend({ platform: 'win32', execFile });
+
+    await backend.trash('/tmp/win-item*.txt');
+
+    expect(execFile).toHaveBeenCalledTimes(1);
+    const [file, args, opts] = execFile.mock.calls[0]!;
+    expect(file).toBe('powershell.exe');
+    expect(args.slice(0, 3)).toEqual(['-NoProfile', '-NonInteractive', '-EncodedCommand']);
+    expect(opts).toEqual({ windowsHide: true });
+    const decoded = Buffer.from(args[3]!, 'base64').toString('utf16le');
+    expect(decoded).toContain('SendToRecycleBin');
+    expect(decoded).toContain('Test-Path -LiteralPath');
+  });
+
+  it('Linux 优先调用 gio trash --', async () => {
+    const execFile = vi.fn(async () => ({ stdout: '', stderr: '' }));
+    const backend = createSystemTrashBackend({ platform: 'linux', execFile });
+
+    await backend.trash('/tmp/linux-item.txt');
+
+    expect(execFile).toHaveBeenCalledTimes(1);
+    expect(execFile).toHaveBeenCalledWith('gio', ['trash', '--', '/tmp/linux-item.txt']);
+  });
+
+  it('Linux 缺少 gio 时按 FreeDesktop Trash 规范移动到 XDG_DATA_HOME/Trash', async () => {
+    const temp = await mkdtemp(join(tmpdir(), 'mcpx-lite-xdg-trash-'));
+    const xdgData = join(temp, 'xdg-data');
+    const target = join(temp, 'sample file.txt');
+    await writeFile(target, 'hello-trash\n', 'utf8');
+
+    const execFile = vi.fn(async () => {
+      const error = new Error('spawn gio ENOENT') as NodeJS.ErrnoException;
+      error.code = 'ENOENT';
+      throw error;
+    });
+
+    try {
+      const backend = createSystemTrashBackend({
+        platform: 'linux',
+        execFile,
+        env: { XDG_DATA_HOME: xdgData },
+        homeDir: temp,
+      });
+
+      await backend.trash(target);
+
+      await expect(access(target)).rejects.toMatchObject({ code: 'ENOENT' });
+      const files = await readdir(join(xdgData, 'Trash', 'files'));
+      const infos = await readdir(join(xdgData, 'Trash', 'info'));
+      expect(files).toHaveLength(1);
+      expect(infos).toEqual([`${files[0]}.trashinfo`]);
+      expect(await readFile(join(xdgData, 'Trash', 'files', files[0]!), 'utf8')).toBe('hello-trash\n');
+      const infoText = await readFile(join(xdgData, 'Trash', 'info', infos[0]!), 'utf8');
+      expect(infoText).toContain('[Trash Info]');
+      expect(infoText).toContain(`Path=${encodeURI(target)}`);
+      expect(infoText).toMatch(/DeletionDate=\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/);
+    } finally {
+      await rm(temp, { recursive: true, force: true });
+    }
   });
 });
