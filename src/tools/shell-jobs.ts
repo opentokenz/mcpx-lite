@@ -10,7 +10,7 @@ import { buildShellLaunch, buildTreeKill } from './shell-runtime.js';
 const OUTPUT_LIMIT = 100_000;
 const ACTIVE_LIMIT = 16;
 const CACHE_LIMIT = 64;
-const LEDGER_LIMIT = 4096;
+const LEDGER_LIMIT = 65_536;
 const HEARTBEAT_MS = 5000;
 
 export type JobStatus = 'running' | 'succeeded' | 'failed' | 'cancelled' | 'timed_out' | 'unknown';
