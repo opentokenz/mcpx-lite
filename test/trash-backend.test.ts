@@ -1,6 +1,6 @@
 import { access, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { createSystemTrashBackend } from '../src/trash.js';
 
@@ -9,10 +9,11 @@ describe('system trash backend', () => {
     const execFile = vi.fn(async () => ({ stdout: '', stderr: '' }));
     const backend = createSystemTrashBackend({ platform: 'darwin', execFile });
 
-    await backend.trash('/tmp/a*');
+    const target = resolve('/tmp/a*');
+    await backend.trash(target);
 
     expect(execFile).toHaveBeenCalledTimes(1);
-    expect(execFile).toHaveBeenCalledWith('/usr/bin/trash', ['-s', '/tmp/a*']);
+    expect(execFile).toHaveBeenCalledWith('/usr/bin/trash', ['-s', target]);
   });
 
   it('macOS 缺少 /usr/bin/trash 时回退到原生 osascript JXA', async () => {
@@ -26,13 +27,14 @@ describe('system trash backend', () => {
     });
     const backend = createSystemTrashBackend({ platform: 'darwin', execFile });
 
-    await backend.trash('/tmp/older-macos.txt');
+    const target = resolve('/tmp/older-macos.txt');
+    await backend.trash(target);
 
-    expect(execFile).toHaveBeenNthCalledWith(1, '/usr/bin/trash', ['-s', '/tmp/older-macos.txt']);
+    expect(execFile).toHaveBeenNthCalledWith(1, '/usr/bin/trash', ['-s', target]);
     expect(execFile).toHaveBeenNthCalledWith(
       2,
       '/usr/bin/osascript',
-      expect.arrayContaining(['-l', 'JavaScript', '-e', '--', '/tmp/older-macos.txt']),
+      expect.arrayContaining(['-l', 'JavaScript', '-e', '--', target]),
     );
   });
 
@@ -68,10 +70,11 @@ describe('system trash backend', () => {
     const execFile = vi.fn(async () => ({ stdout: '', stderr: '' }));
     const backend = createSystemTrashBackend({ platform: 'linux', execFile });
 
-    await backend.trash('/tmp/linux-item.txt');
+    const target = resolve('/tmp/linux-item.txt');
+    await backend.trash(target);
 
     expect(execFile).toHaveBeenCalledTimes(1);
-    expect(execFile).toHaveBeenCalledWith('gio', ['trash', '--', '/tmp/linux-item.txt']);
+    expect(execFile).toHaveBeenCalledWith('gio', ['trash', '--', target]);
   });
 
   it('Linux 缺少 gio 时按 FreeDesktop Trash 规范移动到 XDG_DATA_HOME/Trash', async () => {
