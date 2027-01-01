@@ -20,6 +20,8 @@ import { createEditTool } from './tools/edit.js';
 import { readTool } from './tools/read.js';
 import { createWriteTool } from './tools/write.js';
 import { createTrashTool } from './tools/trash.js';
+import { createUploadTool } from './tools/upload.js';
+import type { UploadStore } from './uploads.js';
 import { createReportTool } from './tools/report.js';
 
 const SERVER_INFO = { name: 'mcpx-lite', version: '0.1.0' };
@@ -33,6 +35,7 @@ export interface Deps {
   /** 进程级一次性 approval token 存储；所有按请求创建的 server 实例共享 */
   approvals: ApprovalCodec;
   shellJobs: ShellJobs;
+  uploads: UploadStore;
   activity?: { active: number; draining: boolean };
   mcpManager: McpManager<McpConnection>;
   mcpTrust: McpTrustStore;
@@ -62,6 +65,7 @@ export function createTools(deps: Deps): ToolDef[] {
       createEditTool(deps.approvals),
       createShellTool(deps.approvals, deps.shellJobs),
       createFetchTool({ approvals: deps.approvals }),
+      createUploadTool({ approvals: deps.approvals, uploads: deps.uploads }),
     ],
     deps.prompts,
   );

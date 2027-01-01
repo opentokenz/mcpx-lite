@@ -26,6 +26,7 @@ export function createSessionTool(deps: {
   prompts: PromptConfig;
   mcpManager: { closeScope(scopeId: string): Promise<void> };
   mcpTrust: { clearSession(sessionId: string): void };
+  uploads: { clearSession(sessionId: string): Promise<void> };
 }): ToolDef {
   const { sessions, skills, logger, config, prompts, mcpManager, mcpTrust } = deps;
 
@@ -110,6 +111,7 @@ export function createSessionTool(deps: {
           } finally {
             mcpTrust.clearSession(session.id);
             deps.approvals.clearSession(session.id);
+            await deps.uploads.clearSession(session.id);
           }
           logger.event('session-close', { session: session.id, workspace: session.workspace });
           return { sessionId: session.id, workspace: session.workspace, closedAt: session.closedAt };

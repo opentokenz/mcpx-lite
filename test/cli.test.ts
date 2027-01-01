@@ -110,6 +110,33 @@ describe('runtime CLI arguments', () => {
     });
   });
 
+  it('supports update mode and rejects combined runtime or log arguments', async () => {
+    const { parseCliArgs } = await import('../src/index.js');
+
+    expect(parseCliArgs(['update'])).toEqual({ mode: 'update' });
+    expect(parseCliArgs(['--', 'update'])).toEqual({ mode: 'update' });
+    for (const args of [
+      ['update', '--port', '3000'],
+      ['update', '--daemon'],
+      ['--stop', 'update'],
+      ['update', '--oauth'],
+      ['update', '--no-auth'],
+      ['update', '--no-approval'],
+      ['update', '--restart'],
+      ['update', '--json'],
+      ['update', '--since', '1h'],
+      ['update', 'logs'],
+      ['logs', 'update'],
+    ]) {
+      expect(() => parseCliArgs(args), args.join(' ')).toThrow(/cannot be combined|only apply|only applies|do not accept/i);
+    }
+  });
+
+  it('rejects update from a source-code entrypoint before any network access', async () => {
+    const { main } = await import('../src/index.js');
+    await expect(main(['update'])).rejects.toThrow(/installed standalone binary/);
+  });
+
   it('rejects conflicting and unknown runtime arguments', async () => {
     const { parseCliArgs } = await import('../src/index.js');
 

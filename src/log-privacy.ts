@@ -24,7 +24,7 @@ export function boundedLogText(raw: string, limit = 2048, secrets: readonly stri
 }
 
 const SAFE_FIELDS = new Set([
-  'session', 'operationId', 'action', 'command', 'path', 'paths', 'name', 'server', 'tool', 'source', 'transport',
+  'session', 'operationId', 'action', 'uploadId', 'offset', 'command', 'path', 'paths', 'name', 'server', 'tool', 'source', 'transport',
   'argumentKeys', 'bytes', 'result', 'risk', 'status', 'code', 'stdoutBytes', 'stderrBytes', 'lastOutputAt',
   'stdout', 'stderr', 'stdoutOmittedChars', 'stderrOmittedChars', 'outputSuppressed',
 ]);

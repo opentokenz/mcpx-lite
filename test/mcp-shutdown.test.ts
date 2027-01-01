@@ -35,4 +35,19 @@ describe('mcpx-lite runtime shutdown', () => {
       'exit:0',
     ]);
   });
+
+  it('关闭时清理未完成上传的暂存文件', async () => {
+    const events: string[] = [];
+    const shutdown = createShutdownHandler({
+      logger: { event: () => undefined },
+      manager: { closeAll: async () => undefined },
+      uploads: { clearAll: async () => { events.push('uploads-clear'); } },
+      server: { close: (done: () => void) => done() },
+      exit: (code: number) => { events.push('exit:' + code); },
+    });
+
+    await shutdown('SIGTERM');
+
+    expect(events).toEqual(['uploads-clear', 'exit:0']);
+  });
 });

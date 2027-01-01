@@ -55,7 +55,22 @@ status 和 doctor 通过仅本机回环、私有 token 鉴权的控制口查询�
 
 默认启动不会替换已有 Runtime。只有明确 `--restart` 才尝试空闲重启；有活跃工具调用、Shell 任务或有效待审批 token 时拒绝 stop/restart，保留服务继续执行。接受空闲关闭后停止接纳新工具调用。对于不支持状态查询的旧 Runtime，不自动替换；显式 stop 仍遵循旧服务自身行为，升级前须人工确认没有活跃操作。过期注册只在原 PID 已不存在时清理，不凭 PID 强制杀进程。SIGTERM/SIGINT 是操作系统显式关闭信号，行为区别于 CLI 空闲关闭。
 
-Session list 默认返回最近 50 项（最大 200），支持 status=open/closed/all、offset、limit、nextOffset、hasMore；分页针对当前列表快照。关闭会话释放其下游引用和待审批 token，但不终止独立 Shell 任务或删除历史。下游连接关闭时标记 failed；显式 mcp_tool reload 清除失败/已关闭连接，下一次显式请求再连接，不自动重放产生副作用的调用。
+Session list 默认返回最近 50 项（最大 200），支持 status=open/closed/all、offset、limit、nextOffset、hasMore；分页针对当前列表快照。关闭会话释放其下游引用、待审批 token 和该会话未完成的上传，但不终止独立 Shell 任务或删除历史。下游连接关闭时标记 failed；显式 mcp_tool reload 清除失败/已关闭连接，下一次显式请求再连接，不自动重放产生副作用的调用。
+
+### 更新已安装程序
+
+已安装的独立二进制（`~/.local/bin/mcpx-lite` 或任意可执行路径）支持从 GitHub Releases 更新：
+
+```bash
+mcpx-lite update
+```
+
+- 仅支持 macOS arm64、Linux x64、Windows x64；其它平台报不支持。源码方式（`pnpm start` / `tsx src/bin.ts`）不支持该命令，仍使用 `./install.sh`。
+- 查询 `opentokenz/mcpx-lite` 的最新正式 release，下载当前平台资产与 `SHA256SUMS`，校验 SHA-256 后替换当前可执行文件。POSIX 使用原子 rename；Windows 采用先改名旧 exe 再放入新文件的方式，遇到运行进程文件锁会报错并提示关闭进程后重试。
+- **不检查、停止或重启 Runtime**；运行中的旧进程继续使用旧版本，需要手动停止后重启。不保留旧版本，也没有回滚命令。
+- 不修改 `<home>/prompts.json`、会话、日志、OAuth 数据或配置；新二进制自带的默认提示词随版本生效。若旧覆盖文件含完整旧默认提示词，可手动运行 `./install.sh --refresh-prompts`。
+- `SHA256SUMS` 与二进制在同一 release 中，只能防止下载损坏或错配，不能防范 GitHub 账号/release 被篡改；不提供签名校验。
+- 当前仓库尚无已发布 release；首次发布前需将 `package.json` 版本提升到大于已安装版本，并推送匹配的 `vX.Y.Z` tag，由 `.github/workflows/release.yml` 构建并发布 macOS arm64、Linux x64、Windows x64 三个产物及 `SHA256SUMS`。
 
 ## 工具
 
@@ -69,6 +84,7 @@ Session list 默认返回最近 50 项（最大 200），支持 status=open/clos
 | `trash` | 将文件或目录移入系统回收站 |
 | `shell` | 提交、查询、等待、取消本机命令及分页读取输出 |
 | `fetch` | 以 base64 内联把本机文件交付给客户端 |
+| `upload` | 客户端分块上传二进制到 workspace 文件（base64） |
 
 所有工具不再接受 `goal` / `reason` 审计入参；新生成的日志和 session history 不再记录这些字段。该 MCP 工具接口变更可能要求客户端刷新工具 schema。
 
@@ -84,7 +100,7 @@ Session list 默认返回最近 50 项（最大 200），支持 status=open/clos
 
 ## 安全与审批
 
-审批默认开启：危险 Shell 命令、workspace 外的 `write` / `edit` / `fetch`、所有 `trash`、项目 MCP 配置首次连接及下游 MCP 服务首次调用都需要确认。`read` 不受 workspace 限制；Shell 也能访问 workspace 之外的路径，因此 workspace 不是沙箱。
+审批默认开启：危险 Shell 命令、workspace 外的 `write` / `edit` / `fetch` / `upload`、所有 `trash`、项目 MCP 配置首次连接及下游 MCP 服务首次调用都需要确认。`read` 不受 workspace 限制；Shell 也能访问 workspace 之外的路径，因此 workspace 不是沙箱。
 
 可以用 `--no-approval` 或 `MCPX_LITE_APPROVALS=off` 关闭全部审批。此时危险操作会直接执行；关闭审批不会增加隔离或回滚能力。
 
@@ -298,7 +314,7 @@ cloudflared tunnel --config ~/.cloudflared/mcpx-lite-oauth.yml run YOUR_TUNNEL_N
 
 ## 提示词配置
 
-`session create` 返回的网关提示词、MCP `initialize` 的 `instructions`，以及 10 个工具的 `description`，都来自同一份 JSON。默认内容随仓库的 `prompts.json` 编译进二进制。安装时创建 `~/.mcpx-lite/prompts.json` 为稀疏覆盖文件（初始 `{}`）；已有文件默认保持原样，不覆盖用户修改。只填写需要覆盖的字段，其他字段随二进制升级。旧版本如果曾复制完整默认提示词，仍会覆盖新版；确认不需要自定义覆盖后可运行 `./install.sh --refresh-prompts`，它备份旧文件并恢复为 `{}`。然后在空闲时重启 Runtime，刷新宿主 MCP 工具 Schema。该选项只修改默认位置的本地覆盖文件，不修改 MCPX_LITE_PROMPTS 指向的其他路径。
+`session create` 返回的网关提示词、MCP `initialize` 的 `instructions`，以及 11 个工具的 `description`，都来自同一份 JSON。默认内容随仓库的 `prompts.json` 编译进二进制。安装时创建 `~/.mcpx-lite/prompts.json` 为稀疏覆盖文件（初始 `{}`）；已有文件默认保持原样，不覆盖用户修改。只填写需要覆盖的字段，其他字段随二进制升级。旧版本如果曾复制完整默认提示词，仍会覆盖新版；确认不需要自定义覆盖后可运行 `./install.sh --refresh-prompts`，它备份旧文件并恢复为 `{}`。然后在空闲时重启 Runtime，刷新宿主 MCP 工具 Schema。该选项只修改默认位置的本地覆盖文件，不修改 MCPX_LITE_PROMPTS 指向的其他路径。
 
 ```json
 {
@@ -316,7 +332,7 @@ cloudflared tunnel --config ~/.cloudflared/mcpx-lite-oauth.yml run YOUR_TUNNEL_N
 
 - 只写要覆盖的字段即可，其余沿用内置默认值；`instructions` 按 `common` / `approvalsOn` / `approvalsOff` 整段替换，不做逐行合并。
 - 每段可以是字符串或字符串数组；数组按换行拼接，便于在 JSON 里逐行维护。
-- `tools` 的键是工具名：`session`、`report`、`skills`、`mcp_tool`、`read`、`write`、`edit`、`trash`、`shell`、`fetch`。
+- `tools` 的键是工具名：`session`、`report`、`skills`、`mcp_tool`、`read`、`write`、`edit`、`trash`、`shell`、`fetch`、`upload`。
 - 未知字段或未知工具名会让服务拒绝启动，避免拼写错误静默失效。
 - 全局提示词明确任务前检查 AGENTS.md / skills、用户授权、汇报节奏、可恢复 Shell 与真实验收；审批关闭也不代表用户已授权破坏性操作。工具描述与 Schema 参数说明同步，不把静态风险分类视为安全沙箱。
 - 取消审批在统一入口撤销属于该会话/工具的 token 并停止，不因变更参数落入无需审批分支而执行；token 与 decision 必须成对提交。
@@ -325,6 +341,16 @@ cloudflared tunnel --config ~/.cloudflared/mcpx-lite-oauth.yml run YOUR_TUNNEL_N
 ## 文件交付
 
 `fetch` 只有一种交付方式：把文件内容以 base64 放进响应的 embedded resource，并附带 `name` / `mimeType` / `size` / `path` / `sha256` 摘要。没有下载链接，也没有大小上限；大文件会显著增大响应体和进程内存占用。workspace 外文件在审批通过前不会被读取。
+
+## 二进制上传
+
+`upload` 用于客户端程序把二进制文件分块上传到本机。使用 `begin` → `chunk` → `finish`（或 `abort`）四个动作：`begin` 声明目标 `path` 与总字节数 `size`，返回 `uploadId`、`maxChunkBytes`（1 MiB）等；`chunk` 按解码后的原始字节偏移顺序提交严格标准 base64（`chunkBase64`），同一偏移重复提交相同内容可安全重试；`finish` 校验总字节数，可携带 `sha256`，通过后才在目标目录原子替换最终文件。
+
+- 限额：单块解码后 1 MiB、单文件 256 MiB、同时最多 16 个活跃上传、活跃上传声明总量最多 1 GiB；空闲 30 分钟或自 `begin` 起 2 小时后过期。
+- 落点：目标路径与 `write` 语义一致；workspace 内直接上传，workspace 外或无法解析的真实路径只在 `begin` 请求一次确认，确认前不创建暂存或目标文件，之后 `chunk` / `finish` / `abort` 不再重复确认。`finish` 会再次校验真实路径，上传期间路径被替换则拒绝写入。
+- 暂存与清理：暂存文件位于 `<home>/uploads/<uploadId>.part`（目录 0700、文件 0600），状态只保存在内存。过期清理在下次 `upload` 调用、session close、启动成功注册后和正常关闭时触发（没有后台定时器）；启动时清空残留 `.part`，因已有 Runtime 导致启动失败时不触碰。Runtime 重启后 `uploadId` 失效，需要重新上传，不支持跨重启续传。
+- 完整性：`finish` 未收齐声明字节或 `sha256` 不匹配时不修改目标文件；成功后短时间保留结果用于重复 `finish` 幂等返回。极端情况下进程在 `finish` 复制期间崩溃，目标目录可能留下单个 `.tmp` 文件（与 `write` 原子写同类窗口）。
+- 载荷不写入日志、观测卡片或 history；工具只记录路径、动作、偏移和字节数等元数据。
 
 ## 构建、测试与发布
 
@@ -357,7 +383,7 @@ git diff --check
 
 上述环境变量仅用于隔离测试与打包验收，日常启动不需要。性能、观测跟踪、120/270/300 秒长任务及持续稳定性分别使用 `bench/performance.ts`、`bench/observation.ts`、`bench/long-tasks.ts` 和 `bench/soak.ts`（详见发布清单）。
 
-常规更新运行 `./install.sh`，确认空闲后按原启动参数显式 `--restart`；OAuth 模式使用 `mcpx-lite -d --oauth --restart`。安装不会自动重启；更新工具描述后客户端需刷新 schema。正式部署须备份并确认实际远程调用可用。
+源码安装或自定义平台继续使用 `./install.sh`；已安装的独立二进制使用 `mcpx-lite update`（仅 macOS arm64、Linux x64、Windows x64）。更新不会自动重启，确认空闲后按原启动参数显式 `--restart`；OAuth 模式使用 `mcpx-lite -d --oauth --restart`。安装和更新不会自动重启；更新工具描述后客户端需刷新 schema。正式部署须备份并确认实际远程调用可用。
 
 开发规范：[AGENTS.md](AGENTS.md)；架构决策：[DECISIONS.md](docs/decision-memory/DECISIONS.md)；验收与回滚：[发布检查清单](docs/release-checklist.md)。
 

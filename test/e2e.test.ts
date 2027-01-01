@@ -261,13 +261,13 @@ describe('真实 HTTP 端到端', () => {
     }
   });
 
-  it('暴露恰好 10 个工具，描述都带使用说明与示例', async () => {
+  it('暴露恰好 11 个工具，描述都带使用说明与示例', async () => {
     server = await h.startHttpServer();
 
     const tools = await server.client.listTools();
 
     expect(tools.map((tool) => tool.name).sort()).toEqual(
-      ['shell', 'fetch', 'edit', 'mcp_tool', 'read', 'report', 'session', 'skills', 'trash', 'write'].sort(),
+      ['shell', 'fetch', 'upload', 'edit', 'mcp_tool', 'read', 'report', 'session', 'skills', 'trash', 'write'].sort(),
     );
     for (const tool of tools) {
       expect(tool.description).toMatch(/Examples/);
@@ -367,7 +367,7 @@ describe('真实 HTTP 端到端', () => {
     server = await h.startHttpServer();
 
     const tools = await server.client.listTools();
-    expect(tools).toHaveLength(10);
+    expect(tools).toHaveLength(11);
 
     const line = h.logs.find((entry) => entry.includes('mcp-request'));
     expect(line).toContain('method="POST"');

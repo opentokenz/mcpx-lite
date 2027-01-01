@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -20,6 +21,56 @@ describe('source runtime entry', () => {
       join(root, 'src', 'bin.ts'),
     ]);
   });
+
+  it('clears orphan upload staging after startup, keeps them on duplicate start, and clears pending uploads on shutdown', async () => {
+    const temp = await mkdtemp(join(tmpdir(), 'mcpx-lite-upload-cleanup-'));
+    const home = join(temp, 'home');
+    const uploads = join(home, 'uploads');
+    await mkdir(uploads, { recursive: true });
+    await writeFile(join(uploads, 'upl_orphan.part'), 'stale');
+    const port = await availablePort();
+    const env = {
+      ...process.env,
+      MCPX_LITE_PORT: String(port),
+      MCPX_LITE_HOME: home,
+      MCPX_LITE_GLOBAL_SKILLS: join(temp, 'skills'),
+      MCPX_LITE_LOG: 'off',
+    };
+    const child = spawn(process.execPath, [
+      join(root, 'node_modules', 'tsx', 'dist', 'cli.mjs'),
+      join(root, 'src', 'bin.ts'),
+    ], { cwd: root, env, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
+    let stderr = '';
+    child.stderr?.on('data', (chunk: Buffer) => { stderr += chunk.toString('utf8'); });
+    const closed = new Promise<void>((resolve) => child.once('close', () => resolve()));
+
+    try {
+      await waitForServer(port, child, () => stderr);
+      await expect.poll(async () => (await readdir(uploads)).length).toBe(0);
+
+      await writeFile(join(uploads, 'upl_keep.part'), 'keep');
+      const duplicate = await runCli(['--port', String(await availablePort())], env);
+      expect(duplicate.code).not.toBe(0);
+      expect(await readFile(join(uploads, 'upl_keep.part'), 'utf8')).toBe('keep');
+
+      const client = createHttpClient(`http://127.0.0.1:${port}`);
+      const created = await client.callTool('session', { action: 'create', workspace: temp });
+      const sessionId = (created.data as { sessionId: string }).sessionId;
+      const started = await client.callTool('upload', { sessionId, action: 'begin', path: 'pending.bin', size: 2 });
+      expect(started.isError).toBe(false);
+      const uploadId = (started.data as { uploadId: string }).uploadId;
+      const chunk = await client.callTool('upload', { sessionId, action: 'chunk', uploadId, offset: 0, chunkBase64: 'eA==' });
+      expect(chunk.isError).toBe(false);
+      expect((await readdir(uploads)).filter((name) => name.endsWith('.part')).length).toBe(2);
+
+      child.kill('SIGTERM');
+      await Promise.race([closed, delay(5_000)]);
+      expect(await readdir(uploads)).toEqual([]);
+    } finally {
+      if (child.exitCode === null) child.kill('SIGKILL');
+      await rm(temp, { recursive: true, force: true });
+    }
+  }, 20000);
 
   it.skipIf(!process.env['MCPX_LITE_BINARY'])('starts the packaged executable and serves MCP over HTTP', async () => {
     await smokeRuntime(process.env['MCPX_LITE_BINARY']!, []);
@@ -61,6 +112,57 @@ describe('source runtime entry', () => {
       await rm(temp, { recursive: true, force: true });
     }
   }, 15000);
+
+  it.skipIf(!process.env['MCPX_LITE_BINARY'])('uploads binary files through the packaged executable over HTTP', async () => {
+    const temp = await mkdtemp(join(tmpdir(), 'mcpx-lite-binary-upload-'));
+    const home = join(temp, 'home');
+    await mkdir(join(temp, 'workspace'), { recursive: true });
+    const workspace = await realpath(join(temp, 'workspace'));
+    const port = await availablePort();
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      MCPX_LITE_HOME: home,
+      MCPX_LITE_GLOBAL_SKILLS: join(temp, 'skills'),
+      MCPX_LITE_PORT: String(port),
+      MCPX_LITE_APPROVALS: 'off',
+      MCPX_LITE_OBS: 'off',
+      MCPX_LITE_LOG: 'off',
+    };
+    const child = spawn(process.env['MCPX_LITE_BINARY']!, [], { env, stdio: 'ignore', windowsHide: true });
+    const closed = new Promise<void>((resolve) => child.once('close', () => resolve()));
+
+    try {
+      await waitForServer(port, child, () => '');
+      const client = createHttpClient(`http://127.0.0.1:${port}`);
+      expect((await client.listTools()).map((tool) => tool.name)).toContain('upload');
+      const created = await client.callTool('session', { action: 'create', workspace });
+      expect(created.isError).toBe(false);
+      const sessionId = (created.data as { sessionId: string }).sessionId;
+
+      const bytes = Buffer.alloc(1024 * 1024 + 13);
+      for (let index = 0; index < bytes.length; index += 1) bytes[index] = index % 251;
+      const begin = await client.callTool('upload', { sessionId, action: 'begin', path: 'artifacts/pkg.bin', size: bytes.length });
+      expect(begin.isError).toBe(false);
+      const uploadId = (begin.data as { uploadId: string }).uploadId;
+      const first = bytes.subarray(0, 1024 * 1024);
+      const rest = bytes.subarray(1024 * 1024);
+      const chunk1 = await client.callTool('upload', { sessionId, action: 'chunk', uploadId, offset: 0, chunkBase64: first.toString('base64') });
+      expect(chunk1.isError).toBe(false);
+      const chunk2 = await client.callTool('upload', { sessionId, action: 'chunk', uploadId, offset: first.length, chunkBase64: rest.toString('base64') });
+      expect(chunk2.isError).toBe(false);
+      const digest = createHash('sha256').update(bytes).digest('hex');
+      const finished = await client.callTool('upload', { sessionId, action: 'finish', uploadId, sha256: digest });
+      expect(finished.isError).toBe(false);
+      expect(finished.data).toMatchObject({ path: join(workspace, 'artifacts', 'pkg.bin'), bytes: bytes.length, created: true, sha256: digest });
+      expect(await readFile(join(workspace, 'artifacts', 'pkg.bin'))).toEqual(bytes);
+      expect(await readdir(join(workspace, 'artifacts'))).toEqual(['pkg.bin']);
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+      await Promise.race([closed, delay(3_000)]);
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      await rm(temp, { recursive: true, force: true });
+    }
+  }, 20000);
 
   it.skipIf(!process.env['MCPX_LITE_BINARY'])('manages a background process from the packaged executable', async () => {
     const temp = await mkdtemp(join(tmpdir(), 'mcpx-lite-binary-daemon-'));
@@ -348,7 +450,7 @@ describe('source runtime entry', () => {
 
       // 已配置 token，但 --no-auth 应跳过校验
       const client = createHttpClient(`http://127.0.0.1:${port}`);
-      expect(await client.listTools()).toHaveLength(10);
+      expect(await client.listTools()).toHaveLength(11);
 
       const log = await readFile(join(home, 'daemon.log'), 'utf8');
       expect(log).toContain('auth-disabled');

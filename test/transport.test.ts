@@ -29,7 +29,7 @@ afterEach(async () => {
 });
 
 describe('tools/list', () => {
-  it('10 个工具都提供最小参数示例，不再描述审计字段', async () => {
+  it('11 个工具都提供最小参数示例，不再描述审计字段', async () => {
     const tools = await h.listTools();
     const names = tools.map((tool) => tool.name);
 
@@ -37,7 +37,8 @@ describe('tools/list', () => {
     expect(names).toContain('skills');
     expect(names).toContain('mcp_tool');
     expect(names).toContain('trash');
-    expect(names).toHaveLength(10);
+    expect(names).toContain('upload');
+    expect(names).toHaveLength(11);
 
     for (const tool of tools) {
       expect(tool.description).toMatch(/Examples/);
@@ -60,7 +61,7 @@ describe('tools/list', () => {
     expect(properties).not.toHaveProperty('reason');
   });
 
-  it('10 个工具显式暴露完整且准确的安全 annotations', async () => {
+  it('11 个工具显式暴露完整且准确的安全 annotations', async () => {
     const tools = Object.fromEntries((await h.listTools()).map((tool) => [tool.name, tool]));
 
     expect(tools['session']?.annotations).toMatchObject({
@@ -101,6 +102,11 @@ describe('tools/list', () => {
     expect(tools['fetch']?.annotations).toMatchObject({
       readOnlyHint: true,
       destructiveHint: false,
+      openWorldHint: false,
+    });
+    expect(tools['upload']?.annotations).toMatchObject({
+      readOnlyHint: false,
+      destructiveHint: true,
       openWorldHint: false,
     });
     expect(tools['mcp_tool']?.annotations).toMatchObject({

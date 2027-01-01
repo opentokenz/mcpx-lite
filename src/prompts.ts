@@ -20,6 +20,7 @@ export const TOOL_NAMES = [
   'trash',
   'shell',
   'fetch',
+  'upload',
 ] as const;
 
 export type ToolPrompts = Record<(typeof TOOL_NAMES)[number], string>;

@@ -14,6 +14,7 @@ import { DEFAULT_PROMPTS, type PromptConfig } from '../src/prompts.js';
 import { ShellJobs } from '../src/tools/shell-jobs.js';
 import { SessionStore } from '../src/session.js';
 import { SkillIndex } from '../src/skills.js';
+import { UploadStore } from '../src/uploads.js';
 
 export const TEST_ORIGIN = 'http://127.0.0.1:8787';
 export const PROTOCOL_VERSION = '2026-07-28';
@@ -251,6 +252,7 @@ export async function createHarness(
   const deps: Deps = {
     sessions,
     shellJobs: new ShellJobs(home),
+    uploads: new UploadStore(home),
     skills,
     auth: { source: 'none' },
     logger,
@@ -323,6 +325,7 @@ export async function createHarness(
     }),
     cleanup: async () => {
       await deps.shellJobs.closeAll();
+      await deps.uploads.clearAll();
       await deps.mcpManager.closeAll();
       for (const dir of owned) await rm(dir, { recursive: true, force: true });
     },

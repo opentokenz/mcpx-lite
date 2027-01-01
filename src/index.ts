@@ -22,6 +22,8 @@ import { closeServer, prepareRuntimeStart, queryRuntime, startRuntimeControl, st
 import { runtimeId } from './registry.js';
 import manifest from '../package.json' with { type: 'json' };
 import { ShellJobs } from './tools/shell-jobs.js';
+import { UploadStore } from './uploads.js';
+import { resolveUpdateExecutable, updateMcpxLite } from './update.js';
 import { startDaemon } from './daemon.js';
 import { OAUTH_PASSWORD_ENV } from './runtime-env.js';
 
@@ -38,7 +40,7 @@ export interface Config {
   promptsPath: string;
 }
 
-export type CliMode = 'foreground' | 'daemon' | 'stop' | 'daemon-child' | 'logs' | 'auth' | 'status' | 'doctor' | 'help';
+export type CliMode = 'foreground' | 'daemon' | 'stop' | 'daemon-child' | 'logs' | 'auth' | 'status' | 'doctor' | 'update' | 'help';
 
 export interface CliOptions extends LogFilter {
   command?: 'show' | 'stats';
@@ -102,6 +104,11 @@ export function parseCliArgs(args: string[]): CliOptions {
     if (arg === 'auth') {
       if (mode !== 'foreground') throw new Error('Runtime arguments cannot be combined');
       mode = 'auth';
+      continue;
+    }
+    if (arg === 'update') {
+      if (mode !== 'foreground') throw new Error('Runtime arguments cannot be combined');
+      mode = 'update';
       continue;
     }
     if (mode === 'logs' && (arg === 'show' || arg === 'stats')) {
@@ -189,6 +196,15 @@ export function parseCliArgs(args: string[]): CliOptions {
   if (restart && mode !== 'foreground' && mode !== 'daemon') throw new Error('--restart only applies to start');
   if (activeOnly && (mode !== 'logs' || command || follow || view || reportsOnly || tail !== undefined || Object.keys(filter).length || workspace)) throw new Error('--active is a live query, not a historical filter');
   if (diagnostic && (port !== undefined || approvalsEnabled !== undefined || noAuth)) throw new Error('Diagnostics query actual runtime configuration, not CLI overrides');
+  if (mode === 'update') {
+    if (
+      port !== undefined || approvalsEnabled !== undefined || workspace !== undefined || follow || noAuth || oauth ||
+      view !== undefined || reportsOnly || tail !== undefined || restart || activeOnly || json ||
+      command !== undefined || reference !== undefined || Object.keys(filter).length > 0
+    ) {
+      throw new Error('update cannot be combined with runtime or log arguments');
+    }
+  }
   const queryOptions = command || Object.keys(filter).length > 0 || (json && !diagnostic);
   if (mode !== 'logs' && queryOptions) throw new Error('Log query options only apply to logs');
   if (mode === 'auth') {
@@ -251,6 +267,7 @@ const HELP_TEXT = `mcpx-lite — 把本机文件、Shell 和其他 MCP 服务接
   mcpx-lite logs show <id>        查看 operationId / runtimeId:callId 时间线
   mcpx-lite logs stats            统计已记录的终态事件
   mcpx-lite auth                  查看 Bearer token 与来源
+  mcpx-lite update                更新已安装的独立二进制（GitHub Releases）
   mcpx-lite -d --oauth            启动 OAuth Runtime（独立目录和端口）
   mcpx-lite oauth init <origin> [redirect-uri ...]   本地终端初始化单用户 OAuth
                                  可选 MCPX_LITE_OAUTH_PASSWORD（初始化及启动时同步，8–128 字符）
@@ -283,6 +300,11 @@ auth：
   打印 token 来源与 token；未配置时提示如何配置
   配置方式：环境变量 MCPX_LITE_AUTH_TOKEN，或 ~/.mcpx-lite/auth.json（{"token":"..."}，0600）
 
+update：
+  查询 GitHub Releases 最新正式版本，校验 SHA256SUMS 后替换当前独立二进制
+  支持平台：macOS arm64 / Linux x64 / Windows x64
+  不检查、停止或重启 Runtime，不保留旧版本；仅适用于已安装的独立二进制
+
 环境变量：
   MCPX_LITE_HOST            监听地址（默认 127.0.0.1）
   MCPX_LITE_PORT            监听端口覆盖（默认 29090；OAuth 29091）
@@ -300,6 +322,7 @@ auth：
   mcpx-lite --daemon --port 3000
   mcpx-lite logs -w ~/proj -f
   mcpx-lite auth
+  mcpx-lite update
   mcpx-lite -d --no-auth
   mcpx-lite oauth init https://mcp.example.com
   mcpx-lite -d --oauth
@@ -439,6 +462,7 @@ function createDeps(
     deps: {
       sessions: new SessionStore({ home: config.home }),
       shellJobs: new ShellJobs(config.home),
+      uploads: new UploadStore(config.home),
       activity: { active: 0, draining: false },
       skills: new SkillIndex({ globalSkillsDir: config.globalSkillsDir }),
       auth,
@@ -458,6 +482,7 @@ export function createShutdownHandler(opts: {
   logger: Pick<Logger, 'event'>;
   manager: { closeAll(): Promise<void> };
   shellJobs?: { closeAll(): Promise<void> };
+  uploads?: { clearAll(): Promise<void> };
   server: { close(done: (error?: Error) => void): unknown };
   control?: { close(): Promise<void> };
   exit: (code: number) => void;
@@ -467,6 +492,7 @@ export function createShutdownHandler(opts: {
     shutdownPromise ??= (async () => {
       opts.logger.event('shutdown', { signal });
       await opts.shellJobs?.closeAll();
+      await opts.uploads?.clearAll();
       await opts.manager.closeAll();
       await closeServer(opts.server);
       await opts.control?.close();
@@ -504,6 +530,22 @@ export async function main(args: string[] = getCliArgs()): Promise<void> {
   const config = loadConfig(process.env, cli.port, cli.approvalsEnabled, cli.oauth);
   if (cli.mode === 'help') {
     process.stdout.write(HELP_TEXT);
+    return;
+  }
+  if (cli.mode === 'update') {
+    const executablePath = resolveUpdateExecutable(process.execPath, process.argv[1] ?? '');
+    const result = await updateMcpxLite({
+      currentVersion: manifest.version,
+      platform: process.platform,
+      arch: process.arch,
+      executablePath,
+    });
+    if (result.status === 'up-to-date') {
+      process.stdout.write(`mcpx-lite is up to date (${result.currentVersion})\n`);
+    } else {
+      process.stdout.write(`Updated mcpx-lite ${result.currentVersion} -> ${result.latestVersion} at ${result.executablePath}\n`);
+      process.stdout.write('Running processes were not restarted; stop and restart them manually to use the new version.\n');
+    }
     return;
   }
   if (cli.mode === 'stop') {
@@ -627,6 +669,8 @@ export async function main(args: string[] = getCliArgs()): Promise<void> {
     throw error;
   }
 
+  await deps.uploads.clearAll();
+
   logger.event('listening', {
     host: config.host,
     port: config.port,
@@ -659,6 +703,7 @@ export async function main(args: string[] = getCliArgs()): Promise<void> {
     logger,
     manager: deps.mcpManager,
     shellJobs: deps.shellJobs,
+    uploads: deps.uploads,
     server,
     control,
     exit: (code) => process.exit(code),

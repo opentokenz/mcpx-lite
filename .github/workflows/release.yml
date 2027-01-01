@@ -1,0 +1,155 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/setup@v3
+        with:
+          version: 12.5.1
+          runtime: node@24
+          cache: true
+          require-lockfile: true
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - name: Verify tag matches package.json version
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected="v$(node -p "require('./package.json').version")"
+          if [ "${GITHUB_REF_NAME}" != "$expected" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match ${expected}" >&2
+            exit 1
+          fi
+      - run: pnpm typecheck
+      - run: pnpm test
+
+  build-linux:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/setup@v3
+        with:
+          version: 12.5.1
+          runtime: node@24
+          cache: true
+          require-lockfile: true
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - run: pnpm build:linux:x64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mcpx-lite-linux-x64
+          path: dist/mcpx-lite-linux-x64
+          if-no-files-found: error
+
+  build-macos:
+    needs: verify
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/setup@v3
+        with:
+          version: 12.5.1
+          runtime: node@24
+          cache: true
+          require-lockfile: true
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - run: pnpm build:macos:arm64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mcpx-lite-macos-arm64
+          path: dist/mcpx-lite-macos-arm64
+          if-no-files-found: error
+
+  build-windows:
+    needs: verify
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/setup@v3
+        with:
+          version: 12.5.1
+          runtime: node@24
+          cache: true
+          require-lockfile: true
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - name: Build Windows x64 executable
+        shell: pwsh
+        run: |
+          $workspace = $env:GITHUB_WORKSPACE
+          $source = Join-Path $workspace 'src/bin.ts'
+          $dist = Join-Path $workspace 'dist'
+          New-Item -ItemType Directory -Force -Path $dist | Out-Null
+          $x64Output = Join-Path $dist 'mcpx-lite-win-x64.exe'
+
+          # Bun's cross-target cache is on C:; keep its temporary working directory on the same drive.
+          Push-Location $env:USERPROFILE
+          try {
+            bun build --compile --target=bun-windows-x64 --outfile $x64Output $source
+            if ($LASTEXITCODE -ne 0) { throw "Windows x64 build failed with exit code $LASTEXITCODE" }
+          } finally {
+            Pop-Location
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mcpx-lite-win-x64
+          path: dist/mcpx-lite-win-x64.exe
+          if-no-files-found: error
+
+  publish:
+    needs: [build-linux, build-macos, build-windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: release
+          pattern: mcpx-lite-*
+          merge-multiple: true
+      - name: Generate SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release
+          for file in mcpx-lite-linux-x64 mcpx-lite-macos-arm64 mcpx-lite-win-x64.exe; do
+            test -f "$file"
+          done
+          sha256sum mcpx-lite-linux-x64 mcpx-lite-macos-arm64 mcpx-lite-win-x64.exe | LC_ALL=C sort -k2 > SHA256SUMS
+          cat SHA256SUMS
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          files=(release/mcpx-lite-linux-x64 release/mcpx-lite-macos-arm64 release/mcpx-lite-win-x64.exe release/SHA256SUMS)
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "${files[@]}" --clobber
+          else
+            gh release create "$tag" "${files[@]}" --verify-tag --title "$tag" --generate-notes
+          fi

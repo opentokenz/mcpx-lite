@@ -1,6 +1,6 @@
 # 项目决策记录
 
-<!-- next-adr-id: 008 -->
+<!-- next-adr-id: 010 -->
 
 ## 当前有效约束
 
@@ -11,6 +11,8 @@
 - [ADR-005/accepted] DCR 接受客户端提供的 HTTPS 回调，不再使用管理员回调白名单；取代 ADR-004 的精确回调白名单约束。
 - [ADR-006/accepted] DCR 同时支持 `none` 和 `client_secret_post`，两者均强制 PKCE；取代 ADR-004 的仅公开客户端约束。
 - [ADR-007/accepted] 本机 `MCPX_LITE_OAUTH_PASSWORD` 可在初始化及 OAuth Runtime 启动时同步 owner 密码；启动同步仅在密码不同时撤销原生登录会话。
+- [ADR-008/accepted] 客户端二进制上传使用独立 `upload` 分块工具写入 workspace 文件；workspace 外仅 `begin` 一次审批，暂存与限额见 [二进制上传计划](../plans/2027-01-01-binary-upload.md)。
+- [ADR-009/accepted] `mcpx-lite update` 从 GitHub Releases 校验 `SHA256SUMS` 后替换已安装独立二进制；只发布 macOS arm64、Linux x64、Windows x64，不检查 Runtime、不保留备份，详见 [update 计划](../plans/2027-01-01-update-cli.md)。
 
 ## 决策记录 (Active ADRs)
 
@@ -114,3 +116,55 @@ Gemini 实际使用 `client_secret_post`；经用户确认，DCR 除 `none` 外�
 - scope: 本机 OAuth owner 密码初始化与启动同步
 
 经用户确认，`MCPX_LITE_OAUTH_PASSWORD`（8–128 字符）在首次 `oauth init` 时作为可选 owner 密码；在 OAuth Runtime 启动时若设置，则通过 Better Auth SDK 校验当前密码，只有密码不同才更新哈希并撤销旧浏览器会话，密码相同时保留现有登录。同步在开始监听前完成，失败则不启动；不主动删除 OAuth 客户端，绑定会话的刷新令牌可能失效，带 `offline_access` 的刷新令牌通常保留。密码不回显，初始化或启动进程读取后从 `process.env` 卸载环境变量，并显式从 Shell/PowerShell 子进程环境过滤；由于 Bun 可能保留 exec 时的原始环境给同用户系统工具观察，文档明确不把它当作完全隐藏。仍提示管理员保护 shell 环境和日志。该能力只适用于本地 owner，不新增远程密码重置或公开管理端点。
+
+### ADR-008 客户端二进制分块上传
+
+- id: ADR-008
+- status: accepted
+- decided_at: 2027-01-01
+- type: api / files / security
+- scope: `upload` 工具、上传暂存、审批与限额
+- search-terms: upload, binary, base64, chunk, staging, approval
+
+### 决策
+
+新增独立 MCP 工具 `upload`（`begin` / `chunk` / `finish` / `abort`），由客户端程序分块提交 base64 二进制，写入 session workspace 文件；`write` / `fetch` 契约不变，不增加 HTTP 上传端点或新依赖。详细契约与验收见 [二进制上传计划](../plans/2027-01-01-binary-upload.md)。
+
+### 约束
+
+- 单块解码后 1 MiB、单文件 256 MiB、最多 16 个活跃上传、活跃声明总量最多 1 GiB；空闲 30 分钟或自 `begin` 起 2 小时过期。
+- 暂存文件在 `<home>/uploads/<uploadId>.part`（目录 0700、文件 0600），状态仅保存在内存；启动成功注册 Runtime 后与正常关闭时清空暂存，session close 清理该会话上传。
+- 过期清理只在 upload 动作、session close、启动和正常关闭触发，不新增后台定时器。
+- workspace 外或无法解析的真实路径只在 `begin` 要求一次审批（绑定 `path` 与 `size`）；`finish` 重新校验真实路径一致，失败 fail closed；校验通过后通过目标目录临时文件加原子改名提交。
+- `chunk` 的偏移、严格 base64 与幂等重试规则、`finish` 的 `size`/可选 `sha256` 校验及完成记录缓存按计划执行；载荷不进入日志、观测或 history。
+- 不宣称跨 Runtime 重启续传；`finish` 复制期间崩溃可能遗留单个目标目录 `.tmp`。
+
+### 理由
+
+单次 MCP 工具调用受 4 MiB 请求体限制，且 `write` 只接受 UTF-8 文本；既有审批、路径解析和原子写机制可复用，分块 MCP 工具在保持单端口 `/mcp` 约束下覆盖几十 MB 文件，并用配额与清理钩子限制暂存残留。
+
+### ADR-009 自更新命令与三平台 GitHub Releases
+
+- id: ADR-009
+- status: accepted
+- decided_at: 2027-01-01
+- type: cli / release / security
+- scope: `update` CLI 命令、GitHub Release workflow、三平台产物
+- search-terms: update, self-update, GitHub Releases, SHA256SUMS, release workflow
+
+### 决策
+
+新增 `mcpx-lite update`：查询公开仓库 `opentokenz/mcpx-lite` 的 latest GitHub Release，从 `SHA256SUMS` 校验后原子替换已安装的独立二进制。新增 `.github/workflows/release.yml`，仅在推送与 `package.json` 版本一致的 `vX.Y.Z` tag 时构建并发布 macOS arm64、Linux x64、Windows x64 三个平台产物与 `SHA256SUMS`；详细设计与验收见 [update 计划](../plans/2027-01-01-update-cli.md)。
+
+### 约束
+
+- `update` 只支持上述三个平台/架构，其它平台在请求前报不支持；源码方式运行拒绝该命令。
+- 不检查、停止或重启 Runtime，不修改 home、session、日志、OAuth 或 prompts；运行中的旧进程继续使用旧版本直到手动重启。
+- 不保留备份、不提供 rollback；不提供 `--check` / `--force` / 指定版本。
+- 仅校验 `SHA256SUMS`（与资产同源），不引入签名密钥；下载失败或校验不匹配时保持原文件不变并清理临时文件。
+- POSIX 使用临时文件 + 原子 rename；Windows 使用旧 exe 改名后再替换，文件锁错误明确提示并保留原文件；原生 Windows 行为需在 Windows 环境验证。
+- Release workflow 不构建其它平台；不新增项目依赖或用户环境变量。
+
+### 理由
+
+现有安装方式是源码构建，已安装独立二进制缺少自更新路径；公开 GitHub Releases 提供现成分发与校验载体。限定三平台减少发布与验收面，不检查 Runtime 与不保留备份符合用户明确选择。
