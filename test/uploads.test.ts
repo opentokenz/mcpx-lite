@@ -109,7 +109,7 @@ describe('UploadStore 正常上传', () => {
     expect(await readFile(join(workspace, 'nested', 'dir with spaces', 'file name.bin'))).toEqual(bytes);
   });
 
-  it('暂存目录权限为 0700、暂存文件权限为 0600', async () => {
+  it.skipIf(process.platform === 'win32')('暂存目录权限为 0700、暂存文件权限为 0600', async () => {
     const started = await begin('perm.bin', 1);
     const dirInfo = await stat(uploadsDir());
     expect(dirInfo.mode & 0o777).toBe(0o700);

@@ -34,7 +34,9 @@ describe('compact observations', () => {
       expect(output.split(command)).toHaveLength(3);
       expect(output).toMatch(/… Shell .*running/);
       expect(output).toMatch(/✓ Shell .*exit 0/);
-      expect(output).not.toContain(h.workspace);
+      // Filtered compact output must not add the workspace scope label; the session create target
+      // may legitimately contain the workspace path when it is short enough not to be truncated.
+      expect(output).not.toMatch(/\[[^\]]*\]\s+(?:Session|Shell)\b/);
     } finally { controller.abort(); await following; await h.cleanup(); }
   }, 10_000);
 

@@ -63,7 +63,8 @@ describe('source runtime entry', () => {
       expect(chunk.isError).toBe(false);
       expect((await readdir(uploads)).filter((name) => name.endsWith('.part')).length).toBe(2);
 
-      child.kill('SIGTERM');
+      const stopped = await runCli(['--stop'], env);
+      expect(stopped.code).toBe(0);
       await Promise.race([closed, delay(5_000)]);
       expect(await readdir(uploads)).toEqual([]);
     } finally {
