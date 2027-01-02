@@ -265,7 +265,8 @@ export async function createOAuth(home: string, logger?: Logger, ownerPassword?:
       async authorize(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
         const response = await protect(new Request(config.origin + (req.url ?? '/mcp'), { method: req.method, headers: requestHeaders(req) }));
         if (response.status === 204) return true;
-        await sendResponse(res, response);
+        logger?.event('mcp-unauthorized', { method: req.method ?? '', status: response.status, reason: authFailureReason(response) }, 'debug');
+        await sendResponse(res, await withRetryHint(response));
         return false;
       },
       async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -312,6 +313,29 @@ export async function revokeOAuthClient(home: string, clientId: string): Promise
 }
 
 export type OAuthRuntime = Awaited<ReturnType<typeof createOAuth>>;
+
+const CHALLENGE_ERRORS = new Set(['invalid_token', 'insufficient_scope', 'invalid_request', 'invalid_client']);
+const AUTH_RETRY_HINT = 'Retry the tool call; if it still fails, reconnect the MCP connector to refresh authorization.';
+
+/** 只记录白名单原因，不复制 Authorization 头或原始挑战文案。 */
+function authFailureReason(response: Response): string {
+  const code = /\berror="([a-z_]+)"/.exec(response.headers.get('www-authenticate') ?? '')?.[1];
+  const known = code && CHALLENGE_ERRORS.has(code) ? code : undefined;
+  if (response.status === 403) return known === 'insufficient_scope' ? known : 'forbidden';
+  return known ?? (response.status === 401 ? 'missing_credentials' : 'unauthorized');
+}
+
+/** 保持 401 的 OAuth 挑战语义不变，只在 JSON-RPC 错误文案里附带给 agent 的重试/重连指引。 */
+async function withRetryHint(response: Response): Promise<Response> {
+  if (response.status !== 401) return response;
+  const body = await response.clone().json().catch(() => null) as { error?: { message?: unknown } } | null;
+  const message = body?.error?.message;
+  if (typeof message !== 'string' || message.includes(AUTH_RETRY_HINT)) return response;
+  const headers = new Headers(response.headers);
+  headers.delete('content-length');
+  const updated = { ...body, error: { ...body!.error, message: `${message.replace(/\.\s*$/, '')}. ${AUTH_RETRY_HINT}` } };
+  return new Response(JSON.stringify(updated), { status: response.status, statusText: response.statusText, headers });
+}
 
 function requestHeaders(req: IncomingMessage): Headers {
   const headers = new Headers();

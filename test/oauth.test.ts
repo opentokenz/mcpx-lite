@@ -114,6 +114,7 @@ describe('single-owner OAuth MCP', () => {
     const rejected = await rpc('session', { action: 'create', workspace: h.workspace });
     expect(rejected.status).toBe(401);
     expect(rejected.headers.get('www-authenticate')).toContain('resource_metadata');
+    expect((await rpcResult(rejected)).error.message).toContain('Retry the tool call');
     const metadata = await (await get('/.well-known/oauth-protected-resource/mcp')).json();
     expect(metadata).toMatchObject({ resource: origin + '/mcp', authorization_servers: [origin + '/api/auth'], scopes_supported: ['mcp:execute'] });
     const provider = await (await get('/.well-known/oauth-authorization-server/api/auth')).json();
@@ -127,11 +128,27 @@ describe('single-owner OAuth MCP', () => {
     expect((await get('/oauth/login')).status).toBe(400);
     expect((await get('/api/auth/token')).status).toBe(404);
     expect((await get('/.well-known/oauth-protected-resource', { origin: 'https://evil.example' })).status).toBe(403);
-    expect((await rpc('session', { action: 'create', workspace: h.workspace }, 'invalid-token')).status).toBe(401);
+    const invalid = await rpc('session', { action: 'create', workspace: h.workspace }, 'invalid-token');
+    expect(invalid.status).toBe(401);
+    expect(invalid.headers.get('www-authenticate')).toContain('invalid_token');
+    expect((await rpcResult(invalid)).error.message).toContain('Retry the tool call');
     await expect(initializeOAuth(h.home, origin, callback)).rejects.toThrow();
     const stored = await readFile(join(h.home, 'oauth/config.json'), 'utf8');
     expect(stored).not.toContain(password);
     if (process.platform !== 'win32') expect((await stat(join(h.home, 'oauth/auth.sqlite'))).mode & 0o777).toBe(0o600);
+  });
+
+  it.skipIf(!!binary)('logs OAuth auth failures without credentials and returns retry guidance', async () => {
+    const missing = await rpc('session', { action: 'create', workspace: h.workspace });
+    expect(missing.status).toBe(401);
+    const invalidToken = 'invalid-token-fixture-value';
+    const invalid = await rpc('session', { action: 'create', workspace: h.workspace }, invalidToken);
+    expect(invalid.status).toBe(401);
+    expect(invalid.headers.get('www-authenticate')).toContain('error="invalid_token"');
+    const logs = h.logs.join('\n');
+    expect(logs).toContain('· mcp-unauthorized method="POST" status=401 reason="missing_credentials"');
+    expect(logs).toContain('· mcp-unauthorized method="POST" status=401 reason="invalid_token"');
+    expect(logs).not.toContain(invalidToken);
   });
 
   it.skipIf(!!binary)('logs only safe registration categories and HTTP outcomes', async () => {
